@@ -1,0 +1,125 @@
+import type {
+  ChatState,
+  OpsMetrics,
+  OpsMessage,
+  RetryWriteResponse,
+  ShipmentDetailResponse,
+  ShipmentFilters,
+  ShipmentListResponse,
+} from "./types";
+
+const RAW_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
+const API_BASE = RAW_BASE.replace(/\/+$/, "");
+
+export class ApiError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const url = `${API_BASE}${path}`;
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const data = await res.json();
+      if (data && typeof data.detail === "string") {
+        detail = data.detail;
+      }
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiError(res.status, detail);
+  }
+
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getOpsMetrics(): Promise<OpsMetrics> {
+    return request<OpsMetrics>("/api/ops/metrics");
+  },
+
+  listOpsShipments(filters: ShipmentFilters = {}): Promise<ShipmentListResponse> {
+    const params = new URLSearchParams();
+    if (filters.reason_code) params.set("reason_code", filters.reason_code);
+    if (filters.status) params.set("status", filters.status);
+    if (filters.brand) params.set("brand", filters.brand);
+    if (filters.language) params.set("language", filters.language);
+    if (filters.escalated === "true" || filters.escalated === "false") {
+      params.set("escalated", filters.escalated);
+    }
+    if (filters.opted_out === "true" || filters.opted_out === "false") {
+      params.set("opted_out", filters.opted_out);
+    }
+    if (filters.q && filters.q.trim()) params.set("q", filters.q.trim());
+    params.set("limit", "200");
+    const qs = params.toString();
+    return request<ShipmentListResponse>(`/api/ops/shipments${qs ? `?${qs}` : ""}`);
+  },
+
+  getOpsShipmentDetail(awb: string): Promise<ShipmentDetailResponse> {
+    return request<ShipmentDetailResponse>(`/api/ops/shipments/${encodeURIComponent(awb)}`);
+  },
+
+  setHumanTakeover(
+    conversationId: string,
+    enabled: boolean,
+    actor = "ops_agent",
+  ): Promise<{ conversation_id: string; human_takeover: boolean }> {
+    return request(`/api/ops/conversations/${encodeURIComponent(conversationId)}/takeover`, {
+      method: "POST",
+      body: JSON.stringify({ enabled, actor }),
+    });
+  },
+
+  sendOpsMessage(
+    conversationId: string,
+    text: string,
+    actor = "ops_agent",
+  ): Promise<OpsMessage> {
+    return request(`/api/ops/conversations/${encodeURIComponent(conversationId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text, actor }),
+    });
+  },
+
+  resolveConversation(
+    conversationId: string,
+    outcome = "ops_resolved",
+    actor = "ops_agent",
+  ): Promise<{ conversation_id: string; state: string; outcome: string }> {
+    return request(`/api/ops/conversations/${encodeURIComponent(conversationId)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ outcome, actor }),
+    });
+  },
+
+  retryPendingWrite(actionIntentId: string): Promise<RetryWriteResponse> {
+    return request(`/api/ops/writes/${encodeURIComponent(actionIntentId)}/retry`, {
+      method: "POST",
+    });
+  },
+
+  getChatState(awb: string): Promise<ChatState> {
+    return request<ChatState>(`/api/chat/${encodeURIComponent(awb)}`);
+  },
+
+  sendChatMessage(awb: string, text: string): Promise<ChatState> {
+    return request<ChatState>(`/api/chat/${encodeURIComponent(awb)}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    });
+  },
+};

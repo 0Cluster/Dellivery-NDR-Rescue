@@ -1,0 +1,165 @@
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db import get_db_session
+from app.ingestion import ingest_ndr_event
+from app.llm_client import GeminiClient, LLMClientProtocol
+from app.models import Conversation, Shipment
+from app.orchestrator import handle_customer_message, start_conversation
+from app.security import CryptoBox, key_fingerprint
+from app.tms_client import TMSClient, TMSError
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/eval", tags=["eval"])
+
+
+class EvalStartRequest(BaseModel):
+    awb: str = Field(..., min_length=1)
+    tms_api_key: str = Field(..., min_length=1)
+
+
+class EvalMessageRequest(BaseModel):
+    text: str
+
+
+class EvalMessageItem(BaseModel):
+    text: str
+
+
+class EvalStartResponse(BaseModel):
+    conversation_id: str
+    messages: list[EvalMessageItem]
+
+
+class EvalMessageResponse(BaseModel):
+    messages: list[EvalMessageItem]
+
+
+def _ensure_eval_enabled() -> None:
+    if not get_settings().enable_eval_hooks:
+        raise HTTPException(status_code=404, detail="Eval hooks are disabled.")
+
+
+def get_eval_tms_client() -> TMSClient:
+    return TMSClient()
+
+
+def get_eval_llm_client() -> LLMClientProtocol:
+    return GeminiClient()
+
+
+def get_eval_crypto() -> CryptoBox:
+    settings = get_settings()
+    return CryptoBox(
+        settings.data_encryption_key or None,
+        fallback_secret=settings.phone_hmac_pepper if settings.app_env == "development" else None,
+    )
+
+
+@router.post("/conversations", response_model=EvalStartResponse)
+async def eval_start_conversation(
+    body: EvalStartRequest,
+    session: AsyncSession = Depends(get_db_session),
+    tms_client: TMSClient = Depends(get_eval_tms_client),
+    crypto: CryptoBox = Depends(get_eval_crypto),
+) -> EvalStartResponse:
+    """Exact grading hook #1: always reads NDR using the request's tms_api_key."""
+    _ensure_eval_enabled()
+    settings = get_settings()
+
+    try:
+        ndr_event = await tms_client.get_ndr_by_awb(body.awb, api_key=body.tms_api_key)
+    except TMSError as exc:
+        logger.warning(
+            "Eval start TMS read failed awb=%s tenant=%s status=%s",
+            body.awb,
+            key_fingerprint(body.tms_api_key),
+            exc.status_code,
+        )
+        raise HTTPException(status_code=502, detail="Failed to fetch NDR from TMS sandbox.") from exc
+
+    if not ndr_event:
+        raise HTTPException(status_code=404, detail=f"NDR not found for AWB {body.awb}")
+
+    # Normalize minimal fields if TMS returns shipment-wrapped data
+    if "awb" not in ndr_event:
+        ndr_event = dict(ndr_event, awb=body.awb)
+
+    try:
+        await ingest_ndr_event(
+            session,
+            ndr_event,
+            source="eval",
+            pepper=settings.phone_hmac_pepper,
+            crypto=crypto,
+            tenant_ref=key_fingerprint(body.tms_api_key),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    shipment = await session.get(Shipment, body.awb)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail=f"Shipment not found after ingest: {body.awb}")
+
+    turn = await start_conversation(
+        session,
+        shipment,
+        channel="eval",
+        tms_api_key=body.tms_api_key,
+        crypto=crypto,
+    )
+    return EvalStartResponse(
+        conversation_id=turn.conversation_id,
+        messages=[EvalMessageItem(text=m["text"]) for m in turn.messages],
+    )
+
+
+@router.post("/conversations/{conversation_id}/messages", response_model=EvalMessageResponse)
+async def eval_send_message(
+    conversation_id: str,
+    body: EvalMessageRequest,
+    session: AsyncSession = Depends(get_db_session),
+    tms_client: TMSClient = Depends(get_eval_tms_client),
+    llm_client: LLMClientProtocol = Depends(get_eval_llm_client),
+    crypto: CryptoBox = Depends(get_eval_crypto),
+) -> EvalMessageResponse:
+    """Exact grading hook #2: runs synchronously through TMS write-back."""
+    _ensure_eval_enabled()
+
+    conversation = await session.get(Conversation, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    shipment = await session.get(Shipment, conversation.awb)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail="Shipment not found.")
+
+    try:
+        api_key = crypto.decrypt(conversation.tms_api_key_enc)
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail="Stored tenant key cannot be decrypted.") from exc
+
+    if not api_key:
+        raise HTTPException(status_code=400, detail="Conversation has no scoped TMS API key.")
+
+    turn = await handle_customer_message(
+        session,
+        conversation,
+        shipment,
+        body.text,
+        tms_client=tms_client,
+        api_key=api_key,
+        llm_client=llm_client,
+        crypto=crypto,
+    )
+    return EvalMessageResponse(
+        messages=[EvalMessageItem(text=m["text"]) for m in turn.messages]
+    )

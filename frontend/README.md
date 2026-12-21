@@ -1,0 +1,23 @@
+# Dellivery NDR Rescue — Frontend
+
+React + Vite + TypeScript + Tailwind CSS app powering:
+- **`/ops`** — Live Gurugram ops console (6s polling paused on input focus/scroll, filters, KPI bar, split-pane transcript with Ops vs Masked-to-LLM toggle, human takeover + manual ops reply, per-shipment timeline, manual retry for escalated writes).
+- **`/chat/:awb`** — Mobile-friendly WhatsApp-style customer web chat (5s polling, IST timestamps, opt-out & specialist banners).
+
+*(For seeding test NDRs during local development, use `scripts/seed_sandbox_ndr.py`.)*
+
+## Local Development
+
+```bash
+npm install
+npm run dev        # http://localhost:5173 (proxies /api and /health to :8000)
+```
+
+## Checks & Production Build
+
+```bash
+npm run typecheck
+npm run build      # outputs to dist/
+```
+
+Set `VITE_API_BASE_URL` in production (Vercel) to the deployed Railway backend URL.

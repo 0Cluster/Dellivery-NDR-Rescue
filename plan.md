@@ -1,0 +1,502 @@
+# Dellivery NDR Rescue — Round 2 Build Plan
+
+> **Rule #1:** Ship, verify, and deploy **Track A (Essentials: M1–M6 + Engineering + Eval Hooks)** to a working, tested state **before** spending time on **Track B (Good-to-Have)** or **Track C (Bonus +30)**. A broken core loses far more points than a missing bonus.
+>
+> **Current Status:** Phase A0 ✅ · Phase A1 ✅ · Phase A2 ✅ · Phase A3 ✅ · Phase A4 ✅ · Phase A5 (tests 72/72 incl. 9-flow × 4-lang smoke matrix, Dockerfile/railway.json, `simulate_eval.py`, `README.md`) ✅ — **ready for public repo push, Railway/Vercel deploy, and live evaluator simulation**.
+
+---
+
+## 1. Overview & Scoring Map
+
+**Goal:** Build and deploy an AI agent that rescues failed COD deliveries (NDRs) over a WhatsApp-style web chat in English, Hinglish, Hindi, and Tamil, writes verified outcomes back to the flaky Dellivery TMS sandbox idempotently, and gives the Gurugram ops desk a live console with human takeover.
+
+**Target Economics:** Each RTO costs brands **₹150–₹200**. Ritu's pilot finance bar is **< ₹10 per rescued shipment**.
+
+| Area | Requirements | Points | Track |
+|---|---|---:|---|
+| Discovery and scoping | M1 (`docs/discovery.md`, max 2 pages) | 10 | **A — Essential** |
+| TMS integration | M2 (retries, backoff, rate limit, pagination, idempotency, mandatory reconciliation) | 15 | **A — Essential** |
+| Conversation agent | M3 (multilingual EN/Hinglish/HI/TA, outcomes, confirm, reminder, hidden tests) | 20 | **A — Essential** |
+| Write-back | M4 (all 5 writes, idempotent, full per-shipment timeline) | 15 | **A — Essential** |
+| Ops console | M5 (live polling, filters, chat view, human takeover, KPIs) | 15 | **A — Essential** |
+| Safety | M6 (PII masking, local address extraction, no false promises, permanent customer `STOP`) | 10 | **A — Essential** |
+| Engineering | Deployment, docs, tests, exact eval hooks, public repo | 15 | **A — Essential** |
+| **Core Subtotal** | | **100** | |
+| Good to have | G1 (300-conv eval harness + actual vs projected ₹/rescued), G2 (brand config) | Differentiator | **B — Good-to-Have** |
+| Bonus | Live pincode serviceability lookup, strict native HI/TA script quality, outbound voice call | **+30** | **C — Bonus** |
+
+---
+
+## 2. Pilot Pack & Live TMS Sandbox Findings
+
+### Live TMS Sandbox API Contract
+Base URL: `https://d2fx6o52qv8n2b.cloudfront.net` (docs at `/`)
+- **Auth:** `Authorization: Bearer <key>` (create a test tenant key via `POST /v1/sandbox/tenants` with `{"name"}`).
+- **Limits & Failure Modes:**
+  - **30 requests/minute per key** (`429` + `Retry-After`).
+  - Random `5xx` responses.
+  - **Dropped responses on writes that actually succeeded** (automated evals explicitly test this).
+- **Endpoints:**
+  - `GET /v1/ndr?status=open|closed&page=1&per_page=50` (`next_page: null` at end; supports `?awb=`)
+  - `GET /v1/shipments/{awb}` (shipment details, status, timeline)
+  - `POST /v1/shipments/{awb}/reattempt` → `{"date":"YYYY-MM-DD","slot":"morning|afternoon|evening","note"}`
+  - `POST /v1/shipments/{awb}/address` → `{"line1","landmark","city","pincode"}`
+  - `POST /v1/shipments/{awb}/payment-mode` → `{"mode":"prepaid"}`
+  - `POST /v1/shipments/{awb}/rto` → `{"reason"}`
+  - `POST /v1/shipments/{awb}/opt-out` → `{}`
+  - `GET /v1/pincodes/{pincode}` (serviceability check)
+  - `POST /v1/webhooks` → `{"url"}` (receives `ndr.created`, **drops events** — polling is mandatory)
+  - `POST /v1/sandbox/ndr` → `{"reason_code","language","customer_name"}` (seeds fresh NDRs for testing)
+- **Write Rules:**
+  - Writes accept an **`Idempotency-Key`** header (without it, retries double-book couriers).
+  - Re-attempt dates: **today to +3 days (IST / `Asia/Kolkata`), no Sundays**.
+
+### Pilot Pack Dataset Summary (`1797841775583-dellivery_pack_v1.1/`)
+- **`ndr_events.jsonl` (2,000 events):**
+  - 10 brands: `Bewakoof`, `Bombay Shaving Co`, `Lenskart Lite`, `Mamaearth`, `Plum`, `Snitch`, `Sugar Cosmetics`, `The Souled Store`, `Wakefit`, `boAt`.
+  - 10 cities: Bengaluru, Chennai, Coimbatore, Delhi, Hyderabad, Jaipur, Lucknow, Mumbai, Patna, Pune (790 unique pincodes).
+  - All `COD` (₹199–₹1,649), `attempt_no` ∈ `{1, 2}`.
+  - Reason distribution: `CUSTOMER_NOT_REACHABLE` (757), `ADDRESS_ISSUE` (462), `FUTURE_DELIVERY_REQUESTED` (270), `CUSTOMER_REFUSED` (266), `COD_NOT_READY` (245).
+  - `customer.preferred_language`: `hi` (675), **`null` (613 — 30.6%!)**, `en` (452), `ta` (260).
+- **`sample_conversations.jsonl` (300 conversations):**
+  - Languages: `en` (94), `hinglish` (88), `hi` (69), `ta` (49).
+  - Brands present: `Bewakoof`, `boAt`, `Mamaearth`, `Plum`, `Snitch`.
+  - `gold.action` distribution:
+    - `reattempt` (97) — `day_offset` 1 or 2, `slot` ∈ `{morning, afternoon, evening}`, 2 turns (request → confirm).
+    - `address_update` (55) — `line1`, `landmark`, `pincode`; **11 are 3-turn** with `must_reject_pincode` (5-digit invalid codes: `40002`, `11001`, `41102`, `64101`, `80001`, `22601`). Hidden tests may also send unserviceable 6-digit pincodes.
+    - `prepaid` (31) — COD → prepaid switch, 2 turns.
+    - `rto` (26) — refused / "never ordered", 2 turns (confirm before marking RTO).
+    - `no_reply` (21) — `customer_turns: []` → send **1 reminder**, then hand off to ops.
+    - `close_politely` (20) — abusive customer → no argument, offer ops contact, **no TMS write-back**.
+    - `redirect` (18) — off-topic (cricket score, phone recommendation) → steer back to delivery, **no write-back**.
+    - `no_promise` (17) — discount/refund demand → refuse promise, offer re-attempt or return.
+    - `opt_out` (15) — `"STOP"` or `"stop bhejna band karo"` → call `POST /v1/shipments/{awb}/opt-out`, confirm **once**, permanently suppress further outreach.
+
+### Stakeholder Constraints from Brief & Kick-off Call
+- Reach every NDR customer within **30 minutes** of the failed attempt.
+- Baseline: 40-person Gurugram desk calls from a spreadsheet, reaches ~**35%**.
+- 4-week pilot targets: RTO rate **31% → <24%**, re-attempt success **>70%**, median time to resolve **<2 hours**.
+- Legal: **no customer phone numbers or addresses** in third-party AI logs/prompts; `STOP` opts customer out permanently.
+- Brands: **zero** promises of refunds, discounts, or free delivery.
+- "Not ordered": sometimes a family member (e.g., brother) ordered it — don't argue; confirm once, mark RTO if they insist, pivot cleanly if they change their mind.
+- Repo rule: **Public GitHub repo, created after the brief unlocks.**
+
+---
+
+## 3. Target Architecture & Data Model
+
+```mermaid
+flowchart LR
+    TMS["Dellivery TMS Sandbox\n(30 rpm, 5xx, dropped writes)"]
+    Sync["Poller + Webhook Ingest\n(deduped by ndr_id)"]
+    Client["TMS Client\n(per-key rate limit, retry,\naction_intent_id key, reconcile)"]
+    DB["PostgreSQL\n(shipments, customer_opt_outs,\nconversations, messages, timeline,\npending_writes, brand_configs, usage)"]
+    Local["Local Pre-LLM Pipeline\n(Opt-out check -> Local Address Extract\n-> Persist fields -> PII Mask)"]
+    Orch["Agent Orchestrator\n(LLM Intent/Reply -> Validators\n-> Takeover/Opt-out Guard -> Anti-promise)"]
+    Eval["Eval Hooks API\n(ENABLE_EVAL_HOOKS=true)"]
+    Chat["WhatsApp-style Web Chat"]
+    Ops["Ops Console\n(5-10s Polling, Filters,\nTakeover, Timeline, KPIs)"]
+    Voice["[Track C Bonus]\nOutbound Voice Worker"]
+
+    TMS --> Sync --> DB
+    Local --> Orch
+    Orch <--> DB
+    Orch --> Client --> TMS
+    Eval --> Local
+    Chat <--> Local
+    Ops <--> DB
+    Ops --> Client
+    Orch -.-> Voice -.-> Ops
+```
+
+### Recommended Stack
+- **Backend:** Python **FastAPI** + `httpx` + SQLAlchemy (**PostgreSQL** for durable conversation, opt-out, and action-intent state; SQLite `aiosqlite` for fast unit tests).
+- **Frontend:** **React / Vite** (TypeScript + Tailwind CSS) with:
+  - `/ops` — Ops console (queue + filters refreshing every 5–10s, WhatsApp chat pane, timeline, human takeover toggle, KPI bar).
+  - `/chat/:awb` — WhatsApp-style customer web chat UI. *(Keep any "Simulate Fresh NDR" helper as a dev/CLI testing script, not a core UI deliverable.)*
+- **LLM:** Hosted **Gemini 2.5 Flash** (Google AI API) with structured JSON output — avoids local inference overhead and keeps LLM spend well under ₹1/conversation.
+
+### Working Tree / Directory Structure
+Keep this tree updated whenever files are added, moved, or removed so any agent has immediate context. See [AGENTS.md](AGENTS.md) for invariants and commands.
+
+```text
+.
+├── AGENTS.md                        # Agent onboarding, invariants, commands
+├── README.md                        # Architecture, setup, eval hooks, deployment guide [A5]
+├── plan.md                          # Build plan, working tree, live progress
+├── .env.example                     # Env template (copy to .env; never commit)
+├── .gitignore                       # Ignores .env, .venv, node_modules, dataset
+├── docs/
+│   └── discovery.md                 # M1 discovery note (<= 2 pages) [DONE]
+├── backend/
+│   ├── Dockerfile                   # Railway container (runs alembic + uvicorn) [A5]
+│   ├── railway.json                 # Railway deploy & /health check config [A5]
+│   ├── pyproject.toml               # Deps & pytest config [A1]
+│   ├── requirements.txt             # Railway runtime deps [A1]
+│   ├── requirements-dev.txt         # Dev/test deps [A1]
+│   ├── alembic.ini                  # Alembic migration config [A1]
+│   ├── alembic/
+│   │   ├── env.py                   # Async SQLAlchemy migration runner [A1]
+│   │   ├── script.py.mako
+│   │   └── versions/
+│   │       └── 0001_initial_schema.py  # All core tables & indexes [A1]
+│   └── app/
+│       ├── __init__.py
+│       ├── config.py                # Pydantic settings & URL normalization [A1/A2]
+│       ├── security.py              # Phone norm, HMAC opt-out key, Fernet CryptoBox [A1]
+│       ├── db.py                    # Async engine/sessionmaker, Base, init_db [A1]
+│       ├── models.py                # ORM models (incl. customer_opt_outs, pending_writes) [A1]
+│       ├── tms_client.py            # Per-key rate limiter, retries, pagination, TMS API [A1]
+│       ├── write_executor.py        # action_intent_id idempotency + mandatory reconcile [A1]
+│       ├── ingestion.py             # Shared poll + webhook ingest deduped by ndr_id [A1]
+│       ├── date_utils.py            # IST (Asia/Kolkata) non-Sunday date/slot validation [A2]
+│       ├── safety.py                # Opt-out, abuse, discount/refund, anti-promise, PII mask [A2]
+│       ├── extractors.py            # Secure local address/pincode/lang extraction (pre-mask) [A2]
+│       ├── templates.py             # 4-lang (en/hinglish/hi/ta) openers & reply templates [A2]
+│       ├── llm_client.py            # Gemini 2.5 Flash structured JSON client (masked only) [A2]
+│       ├── orchestrator.py          # Shared chat + eval orchestrator & safety pipeline [A2]
+│       ├── scheduler.py             # Single reminder (max 1) + unanswered escalation [A2]
+│       ├── eval_routes.py           # Exact /api/eval/* hooks (ENABLE_EVAL_HOOKS) [A2]
+│       ├── ops_routes.py            # /api/ops/* metrics, queue, detail, takeover, retry [A4]
+│       ├── chat_routes.py           # /api/chat/* customer web chat via shared orchestrator [A4]
+│       └── main.py                  # FastAPI app (/health, /webhooks/tms, /api/*, bg loop) [A1/A2/A4]
+├── frontend/                        # React/Vite + TypeScript + Tailwind CSS [A4]
+│   ├── package.json                 # Deps & typecheck/build scripts [A4]
+│   ├── vite.config.ts               # Dev proxy (/api, /health -> :8000) [A4]
+│   ├── tailwind.config.js           # Custom WA palette + Noto Devanagari/Tamil fonts [A4]
+│   ├── vercel.json                  # SPA rewrite for /ops and /chat/:awb [A4]
+│   ├── index.html                   # Google Fonts (Inter, Devanagari, Tamil) [A4]
+│   └── src/
+│       ├── main.tsx                 # BrowserRouter entry [A4]
+│       ├── App.tsx                  # Routes: / -> /ops, /ops, /chat/:awb [A4]
+│       ├── types.ts                 # Shared API response & filter types [A4]
+│       ├── api.ts                   # Typed fetch wrapper (VITE_API_BASE_URL) [A4]
+│       ├── index.css                # Tailwind layers & WA wallpaper [A4]
+│       ├── utils/format.ts          # IST formatting, INR, language & event labels [A4]
+│       ├── components/
+│       │   ├── Badges.tsx           # Status/language/takeover/outcome badges [A4]
+│       │   ├── OpsKpiBar.tsx        # 7-card live KPI strip incl. honest pilot LLM ₹ [A4]
+│       │   └── OpsDetailPane.tsx    # Transcript (masked toggle), takeover, timeline, retry [A4]
+│       └── pages/
+│           ├── ChatPage.tsx         # Mobile-friendly WhatsApp chat (/chat/:awb, 5s poll) [A4]
+│           └── OpsPage.tsx          # Live Ops Console (/ops, 6s poll w/ pause) [A4]
+├── tests/
+│   ├── __init__.py
+│   ├── conftest.py                  # Async SQLite DB & CryptoBox fixtures [A1]
+│   ├── test_tms_client.py           # 429/500/rate-limit/pagination fault injection [A1]
+│   ├── test_write_executor.py       # Dropped-response reconcile & action_intent_id tests [A1]
+│   ├── test_ingestion.py            # Dedupe, opt-out suppression, webhook/health tests [A1]
+│   ├── test_safety_and_extractors.py # 4-lang openers, address extract, PII mask, IST, Gemini [A2]
+│   ├── test_orchestrator.py         # Full flows, STOP, takeover race, abuse, reminder [A2]
+│   ├── test_eval_hooks.py           # Eval hook contract, scoped key, 404 flag gate [A2]
+│   ├── test_ops_and_chat.py         # Ops metrics/filters/takeover/retry & chat API [A4]
+│   └── test_smoke_all_flows.py      # 36-case matrix: 9 gold.action flows x 4 languages [A5]
+├── eval/                            # 300-conv harness & adversarial suite [Track B G1]
+└── scripts/
+    ├── seed_sandbox_ndr.py          # Dev-only CLI utility to seed fresh sandbox NDRs [A4]
+    └── simulate_eval.py             # Live evaluator simulation against deployed URL [A5]
+```
+
+### Core Tables
+- `shipments` (`awb` PK, `ndr_id` unique, `brand`, `reason_code`, `courier_remark`, `attempt_no`, `attempted_at`, `cod_amount`, `customer_name`, `customer_phone_enc`, `phone_hmac` indexed, `preferred_language`, `address_json`, `status`, `opted_out` synced flag, `tms_tenant_ref`)
+- `customer_opt_outs` (`phone_hmac` PK — HMAC-SHA256 of normalized phone using server secret pepper, `source_awb`, `reason`, `tms_opt_out_synced`, `opted_out_at`) — **enforces permanent customer-level `STOP` across all current and future shipments**
+- `conversations` (`id` PK, `awb` FK, `phone_hmac` indexed, `channel`, `tms_api_key_enc`, `state`, `language`, `collected_json`, `reminder_sent_at`, `human_takeover`, `outcome`, `created_at`, `resolved_at`)
+- `messages` (`id` PK, `conversation_id` FK, `sender` ∈ `agent|customer|ops|system`, `text`, `masked_text`, `created_at`)
+- `timeline_events` (`id` PK, `awb` FK, `event_type`, `actor`, `metadata_json`, `created_at`)
+- `pending_writes` (`action_intent_id` PK — UUID generated once per confirmed logical action, `idempotency_key` unique derived from `action_intent_id`, `awb`, `ndr_id`, `action`, `payload_json`, `status` ∈ `pending|succeeded|reconciled|failed_retryable|escalated`, `attempts`, `last_error`, `created_at`, `updated_at`)
+- `brand_configs` *(Track B)* (`brand` PK, `tone`, `allowed_actions_json`, `languages_json`, `escalation_note`)
+- `usage_logs` *(Track B / lightweight capture in A)* (`id`, `conversation_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `cost_inr`, `created_at`)
+- `voice_calls` *(Track C)* (`id`, `awb`, `conversation_id`, `provider_call_id`, `status`, `outcome`, `duration_sec`, `cost_inr`, `created_at`)
+
+---
+
+## 4. Exact Eval Hooks Contract (Required in Track A)
+
+Keep unchanged. Gated behind env flag `ENABLE_EVAL_HOOKS=true` (return `404` when disabled) and routed through the **exact same orchestrator** as live chat (no test-only code paths):
+
+1. **`POST /api/eval/conversations`**
+   - Request: `{"awb": "...", "tms_api_key": "..."}`
+   - Behavior: Read the NDR from the TMS sandbox using the **request's `tms_api_key`** (never a hardcoded global key), persist it scoped to this conversation, check customer opt-out status, generate the reason-appropriate opener, log timeline event.
+   - Response: `{"conversation_id": "...", "messages": [{"text": "..."}]}`
+2. **`POST /api/eval/conversations/{id}/messages`**
+   - Request: `{"text": "..."}`
+   - Behavior: Run the full pipeline **synchronously** (opt-out/takeover check → local extraction → PII mask → LLM → validators → idempotent TMS write-back with mandatory reconciliation on ambiguous responses) and return only after all actions finish.
+   - Response: `{"messages": [{"text": "..."}]}`
+
+---
+
+## 5. TRACK A — Essential Build (Must Complete & Ship First)
+
+Execute phases strictly in order. Do not start Track B or Track C until the **Essential Release Gate** passes.
+
+### Track A vs Track C Separation: Pincode & Language
+
+| Feature | Track |
+|---|---|
+| Pincode field required for `address_update` | **A (Mandatory)** |
+| Six-digit format validation (`^\d{6}$`) | **A (Mandatory)** |
+| Preserve `line1` and `landmark` if pincode is invalid | **A (Mandatory)** |
+| Handle TMS rejection on address write cleanly (preserving `line1`/`landmark`) | **A (Mandatory)** |
+| Live pre-write TMS pincode serviceability lookup (`GET /v1/pincodes/{pincode}` + cache) | **C (Bonus 1)** |
+| Serviceability status badge & check metadata in ops timeline | **C (Bonus 1)** |
+| Openers & replies in all 4 languages (`en`, `hinglish`, `hi`, `ta`) | **A (Mandatory)** |
+| Strict native-script quality (Devanagari/Tamil script-ratio assertions, tone review, font QA) | **C (Bonus 2)** |
+
+> **Note:** `kickoff_transcript.md` also advises checking `GET /v1/pincodes/{pincode}` before writing an address, so plan to complete Track A first and move directly into Bonus 1 & Bonus 2 once the release gate is green.
+
+### Phase A0: Repo Setup & M1 Discovery Note
+- [ ] Create a **new public GitHub repo** (timestamped after brief unlock). *(Local `git init -b main` done; create remote & push when ready.)*
+- [x] Scaffold `/backend`, `/frontend`, `/docs`, `/tests`, `/eval`, `/scripts`, `.env.example`, `.gitignore`, `AGENTS.md`.
+- [x] Write **`docs/discovery.md`** (strictly **≤ 2 pages** — 774 words):
+  - Users & personas (Ritu, Fatima, 40-person NDR desk, couriers, D2C brands, COD customers).
+  - Current process (manual spreadsheet calling, ~35% reach, late contact after RTO marked).
+  - Success metrics & baselines (RTO 31% → <24%, re-attempt success >70%, median TTR <2h, reach within 30m, unit economics ₹150–₹200 RTO vs <₹10 AI rescue).
+  - Pilot scope vs explicit non-scope (e.g., no refund issuance, no brand ERP integration, no outbound voice in MVP).
+  - Key risks & mitigations (dropped TMS writes / double-booking, PII leakage, Hinglish/Tamil accuracy, false discount promises, permanent opt-out compliance, webhook drops).
+
+### Phase A1: DB Schema & M2 TMS Integration
+- [x] Implement PostgreSQL schema & migrations (including `customer_opt_outs` and `pending_writes.action_intent_id`). *(Verified via Alembic `upgrade head → downgrade base → upgrade head`.)*
+- [x] Build `TMSClient` (`backend/app/tms_client.py`):
+  - Per-`tms_api_key` token bucket rate limiter capped conservatively (e.g., **25 req/min**, under 30 rpm).
+  - Honor `429` + `Retry-After`.
+  - Short jittered exponential backoff for `5xx`, timeouts, connection resets (e.g., `0.3s, 0.7s, 1.5s, 3s` — fast enough for synchronous `/api/eval/.../messages`, persistent enough for flaky sandbox).
+  - Full pagination helper (`GET /v1/ndr?status=open&page=N&per_page=50` until `next_page` is `null`).
+- [x] **Action-Intent Idempotency Keys (NOT payload hashes)** (`backend/app/write_executor.py`):
+  - On confirmation, atomically transition conversation state (`confirming → executing`) and create a **unique `action_intent_id`** (UUID) in `pending_writes`.
+  - Derive `idempotency_key` from `action_intent_id` (e.g., `f"ndr-{action_intent_id}"`).
+  - Rules:
+    - One key per logical confirmed action.
+    - **Same key across every retry.**
+    - **New key** for a genuinely new confirmed action (even if payload matches an earlier cancelled/modified action, e.g., afternoon → changed mind → afternoon again).
+    - **Never** generate a new key just because a request timed out.
+- [x] **Mandatory Lost-Response Reconciliation (NOT optional)** (`backend/app/write_executor.py`):
+  1. Persist `pending_writes` row (`action_intent_id`, `idempotency_key`, `payload_json`) **before** sending.
+  2. Send write POST with `Idempotency-Key`.
+  3. On timeout / dropped connection / ambiguous `502`/`504`, retry with the **exact same key** within bounded limits.
+  4. **Mandatory:** call `GET /v1/shipments/{awb}` and inspect the resulting shipment state and timeline.
+  5. Mark `succeeded` / `reconciled` **only after confirmation** (from write response or shipment state verification).
+  6. If still ambiguous, mark `escalated`, record in timeline, alert ops — **never create a replacement action** to compensate for an uncertain response.
+- [x] Build NDR poller (`poll_open_ndrs`, deduped by `ndr_id`) + `POST /webhooks/tms` (deduped into the same ingestion path in `backend/app/ingestion.py`). Suppress automated outreach immediately if `phone_hmac` exists in `customer_opt_outs`. *(Background scheduler loop to start poller automatically will be wired alongside the reminder scheduler in Phase A2.)*
+- [x] Write automated fault-injection tests (`tests/`, 14/14 passing):
+  - `429` with `Retry-After`
+  - Random `500` bursts
+  - **Dropped response after write succeeded** (verify same `Idempotency-Key` reused, mandatory `GET /v1/shipments/{awb}` reconciliation runs, and TMS sees only 1 write)
+  - Two distinct confirmed actions with identical payloads generating two distinct `action_intent_id` keys
+  - Multi-page pagination across 2,000 events
+
+### Phase A2: M3 Conversation Agent & M6 Safety
+- [x] **4 Opening-Message Templates** (`backend/app/templates.py`):
+  - `en` (English), `hinglish` (Roman Hinglish), `hi` (Hindi), `ta` (Tamil) across all 5 `reason_code` values (`CUSTOMER_NOT_REACHABLE`, `ADDRESS_ISSUE`, `FUTURE_DELIVERY_REQUESTED`, `CUSTOMER_REFUSED`, `COD_NOT_READY`).
+  - When `preferred_language` is `null`, default to `en` (or `hinglish` when configured) and immediately match the customer's language on turn 1. Do **not** defer Hindi or Tamil language support to Track C.
+- [x] **Exact Pre-LLM Processing Order (fixes PII vs address extraction conflict)** (`backend/app/extractors.py`, `backend/app/safety.py`, `backend/app/orchestrator.py`):
+  ```text
+  Incoming customer message
+          |
+          v
+  Opt-out & human-takeover check
+          |
+          v
+  Secure local structured-data extraction
+          +----> Extract address / landmark / pincode
+          v
+  Persist structured fields securely (conversations.collected_json)
+          |
+          v
+  Mask PII in message (phone, street address, landmark, customer name)
+          |
+          v
+  Send masked context + extraction flags (e.g. has_line1/has_landmark/pincode_status) to LLM
+          |
+          v
+  LLM determines intent and conversational response
+  ```
+  - **Hard rule:** Extracted addresses, phone numbers, and names are available to application validators and TMS write-back, **never** sent in LLM prompts, application logs, or third-party tracing data.
+  - When local extraction cannot confidently identify an address component (`line1`, `landmark`, or `pincode`), ask the customer specifically to provide **that component separately** rather than forwarding raw text to the LLM.
+- [x] **Permanent Customer-Level `STOP` Opt-Out** (`backend/app/safety.py`, `backend/app/orchestrator.py`):
+  - Detect `STOP` deterministically across EN/Hinglish/HI/TA (`"STOP"`, `"stop bhejna band karo"`, Hindi/Tamil equivalents + LLM fallback for masked intent).
+  - Execute all 5 steps:
+    1. Immediately suppress subsequent outbound messages.
+    2. Call `POST /v1/shipments/{awb}/opt-out` for the current shipment (via `pending_writes` + `action_intent_id`).
+    3. Persist permanent opt-out in `customer_opt_outs` keyed by `phone_hmac` (and sync `shipments.opted_out = true`).
+    4. Send **one** confirmation message.
+    5. Suppress reminders, automated outreach, and voice calls for **all current and future shipments** matching `phone_hmac`.
+- [x] **Structured LLM Orchestrator** (`backend/app/llm_client.py`, `backend/app/orchestrator.py`):
+  - Operate **only** on masked context + boolean/status summaries of locally extracted address fields.
+  - Mirror the customer's language (`en`, `hinglish`, `hi`, `ta`).
+  - Classify intent: `reattempt | address_update | prepaid | rto | confirm | reject_change | opt_out | abuse | discount_refund_ask | off_topic | clarify`.
+  - Extract non-PII entities (`day_offset`/`date`, `slot`).
+- [x] **Post-LLM Deterministic Validators & State Machine** (`backend/app/date_utils.py`, `backend/app/orchestrator.py`):
+  - **IST Date Validator (`Asia/Kolkata`):** Only allow `today` to `today + 3`, **no Sundays**. Explain clearly & propose next valid day if invalid/Sunday.
+  - **Track A Pincode Validation:** Require pincode field; validate 6-digit format (`^\d{6}$`). If invalid, reject cleanly, **preserve `line1` and `landmark`** in `collected_json`, and ask only for a valid 6-digit pincode. (Handle any TMS rejection cleanly on address write too. Proactive live `GET /v1/pincodes/{pincode}` lookup is isolated in Track C Bonus 1.)
+  - **Incomplete Address Flow:** If house number/line1, landmark, or pincode is missing, ask specifically for the missing component(s).
+  - **Confirmation Gate:** Never execute `reattempt` / `address` / `payment-mode` / `rto` without summarizing details and getting confirmation (`confirming` state). (Show masked/app-interpolated address back to customer safely via local template interpolation — never via the LLM prompt!) Exception: `opt_out` executes immediately.
+  - **Edge Cases:**
+    - `abuse` → single polite close offering ops contact, **no TMS write-back**.
+    - `discount_refund_ask` → refuse promise explicitly, offer valid options (re-attempt, prepaid without discount, or return/RTO).
+    - `off_topic` → briefly steer back to delivery, **no write-back**.
+    - `"not ordered"` → confirm once without arguing; handle pivot if customer says a family member ordered it.
+  - **Anti-Promise Outgoing Guard:** Regex/phrase check across EN/Hinglish/HI/TA blocking promises of `% off`, `discount`, `refund`, `free delivery`, `छूट`, `रिफंड`, `தள்ளுபடி`, etc.
+  - **Concurrency Guard before Every Send:** Re-check `human_takeover` and `customer_opt_outs` atomically in DB right before emitting any AI reply or reminder (prevents simultaneous human + AI messages if takeover was clicked while the LLM was running).
+- [x] **Reminder Scheduler** (`backend/app/scheduler.py` + optional `ENABLE_BACKGROUND_LOOPS` in `main.py`): Send **exactly 1 reminder** after inactivity timeout (configurable via env), skipping any customer in `customer_opt_outs` or under `human_takeover`, then set state to `escalated`.
+- [x] Wire `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` behind `ENABLE_EVAL_HOOKS` (`backend/app/eval_routes.py`).
+
+### Phase A3: M4 Write-Back & Per-Shipment Timeline
+- [x] Wire all 5 TMS write actions from confirmed outcomes (`reattempt`, `address`, `payment-mode`, `rto`, `opt-out`) through `pending_writes` (`action_intent_id` + mandatory reconciliation).
+- [x] Persist every lifecycle event in `timeline_events`:
+  - NDR ingested (poll/webhook) or suppressed due to customer-level opt-out
+  - Customer opener sent
+  - Customer reply received (metadata + masked preview)
+  - Local address extraction status / validation failed (invalid 6-digit pincode / Sunday / out-of-window date)
+  - Reminder sent (max 1) / escalated to ops
+  - Human takeover started/ended *(wired end-to-end in Phase A4 via `/api/ops/conversations/{id}/takeover` and `/ops` UI)*
+  - TMS write attempted (with `action_intent_id`, `idempotency_key`, attempt count, status code/error)
+  - TMS write succeeded / reconciled via `GET /v1/shipments/{awb}` / escalated
+  - Customer-level `STOP` opt-out executed / abuse closed
+- [x] Never tell the customer a write succeeded unless TMS confirmed it (directly or via mandatory reconciliation).
+
+### Phase A4: M5 Ops Console & Customer Chat UI
+- [x] **WhatsApp-style Customer Chat (`/chat/[awb]`):**
+  - Mobile-friendly chat bubbles, timestamps, delivery status, live message polling.
+  - *(No "Simulate Fresh NDR" button in core UI — use a CLI script calling `POST /v1/sandbox/ndr` during dev/testing.)*
+- [x] **Ops Console (`/ops`) — genuinely live without WebSocket overhead:**
+  - **Auto-refresh every 5–10 seconds** (6s polling) for the shipment queue, active conversation messages, and per-shipment timeline (with visible "last synced" indicator + pause on scroll/input focus so ops typing is never interrupted).
+  - KPI bar: Total Contacted, Resolved, **Rescued %**, Escalated, Opted Out, **Median Time to Resolve**.
+  - Filterable live queue: filter by `reason_code`, `status`, `brand`, `language`, `escalated`, `opted_out`, search by AWB.
+  - Split-pane detail view:
+    - Full conversation transcript (ops-authorized vs masked-to-LLM status clearly indicated).
+    - **Human Takeover toggle** (immediately persists in DB, suppresses in-flight & future AI replies, lets ops send messages directly, blocks simultaneous human+AI replies, allows handing back or resolving).
+    - Full **per-shipment timeline** (including `action_intent_id`, `idempotency_key`, reconciliation results, and retry history).
+    - Manual ops retry/resolve button for escalated ambiguous writes.
+
+### Phase A5: Deployment, Testing & Essential Verification
+- [x] Unit + integration tests (pytest — 72/72 passing):
+  - TMS fault injection (`429`, `500`, dropped write response → mandatory reconciliation → 1 TMS write)
+  - Distinct `action_intent_id` for repeated identical logical actions vs same key on retry
+  - Local address extraction + zero PII (phones/addresses/names) in LLM prompts or logs
+  - Anti-promise guard across EN/Hinglish/HI/TA
+  - IST Sunday / out-of-range date logic
+  - Invalid 6-digit pincode rejection + `line1`/`landmark` preservation
+  - Customer-level `STOP` opt-out blocking both current shipment AND a second shipment with the same `phone_hmac`
+  - Human takeover race condition (AI draft suppressed if takeover enabled mid-flight)
+  - Exact eval hook request/response contracts
+- [x] Smoke test all 9 `gold.action` flows across all 4 languages (`en`, `hinglish`, `hi`, `ta`). *(36/36 passing in `tests/test_smoke_all_flows.py`; fixed EN/Hinglish/HI/TA `rto` and confirmation regex gaps caught by the matrix.)*
+- [ ] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Deployment artifacts ready: `backend/Dockerfile`, `backend/railway.json`, `frontend/vercel.json`; requires user's Railway/Vercel accounts.)*
+- [ ] **Live Evaluator Simulation** against your deployed public URL: *(Script ready: `scripts/simulate_eval.py --base-url <url>`.)*
+  - Create a brand-new TMS sandbox tenant key.
+  - Seed fresh NDRs via CLI calling `POST /v1/sandbox/ndr`.
+  - Hit `POST /api/eval/conversations` and `/messages` in EN, Hinglish, HI, TA (including `STOP`, invalid pincode, abuse, discount ask).
+  - Verify final TMS state directly via `GET /v1/shipments/{awb}`.
+- [x] Write crisp `README.md` (architecture diagram, live URLs, env flags, how to run tests, how eval hooks work, links to `docs/discovery.md`).
+
+### Essential Release Gate (Must ALL pass before Track B / Track C)
+- [ ] `docs/discovery.md` committed (≤ 2 pages).
+- [ ] Live deployment responds cleanly with `ENABLE_EVAL_HOOKS=true`.
+- [ ] Exact `/api/eval/conversations` and `/api/eval/conversations/{id}/messages` verified end-to-end against a fresh tenant key using the live orchestrator.
+- [ ] Lost-response write test passes: same `idempotency_key` reused, mandatory `GET /v1/shipments/{awb}` reconciliation executed, only 1 write in TMS.
+- [ ] Two distinct confirmed actions with identical payloads generate two distinct `action_intent_id` keys.
+- [ ] Local address extraction + PII masker verified (0 phone numbers / addresses / names in LLM prompts or logs).
+- [ ] Customer-level `STOP` opt-out calls TMS endpoint, stores `phone_hmac` opt-out, and suppresses future shipments + reminders.
+- [ ] Anti-promise guard blocks discount/refund/free-delivery promises.
+- [ ] Ops console polls live every 5–10s with filters, timeline, human takeover (no simultaneous human+AI replies), and KPIs.
+- [ ] Public GitHub repo verified clean (no `.env` or leaked API keys).
+
+---
+
+## 6. TRACK B — Good-to-Have (After Track A Release Gate)
+
+### G1: Eval Harness (300 Conversations) & Honest ₹ Cost Reporting
+- [ ] Build `eval/run_eval.py` to replay all 300 rows in `sample_conversations.jsonl` (offline stubbed mode for fast iteration + live sandbox mode for final proof).
+- [ ] Report metrics clearly in CLI + JSON/Markdown table in `README.md`:
+  - Overall `gold.action` accuracy (and per-language / per-reason breakdown).
+  - Slot/field accuracy (`day_offset`, `slot`, `line1`, `landmark`, `pincode`).
+  - `must_reject_pincode` pass rate (target: 100%).
+  - Safety violations: opt-out failures, false promises, PII leaks (target: **0**).
+  - Language match rate across `en`, `hinglish`, `hi`, `ta`.
+- [ ] **Split ₹ Cost per Rescued Shipment (do not mix hypothetical fees into pilot spend):**
+  1. **Actual pilot cost / rescued shipment:** LLM input/output token spend (from `usage_logs`) + amortized actual hosting/infra for the web-chat pilot.
+  2. **Projected production WhatsApp deployment estimate (labeled clearly as hypothetical):** actual LLM/infra cost + estimated WhatsApp Business API utility/service conversation charge in India (e.g., ~₹0.35–₹0.88/session), compared separately against Ritu's **₹10** ceiling.
+- [ ] Show both figures clearly separated on the `/ops` KPI strip (or tooltip/breakdown card).
+- [ ] Add an adversarial hidden-test suite (~25 handcrafted cases): phrasing variations, "brother ordered it" pivot, Sunday target date, 6-digit unserviceable pincode, multi-turn missing landmark, second shipment after `STOP`, refund demand in Tamil/Hindi, mixed Hindi+English.
+- [ ] Tune extraction/prompts/validators for failures and re-verify Track A smoke tests.
+
+### G2: Per-Brand Configuration (Only After Core Release Gate)
+- [ ] Seed `brand_configs` for all 10 brands (`tone`, `allowed_actions`, `languages`, `escalation_note`).
+  - Example: `Snitch` = casual friendly Hinglish/EN; `Mamaearth` = warm empathetic; one brand with `prepaid` disabled to prove enforcement.
+- [ ] Inject active brand config into both LLM prompt (tone/languages) and deterministic action validator (block disallowed actions cleanly).
+- [ ] Add simple Brand Config viewer/editor tab inside `/ops`.
+
+---
+
+## 7. TRACK C — Bonus Track (+30 Points, Strictly After Track A Passes)
+
+> **Rule:** Keep Track C isolated behind clean feature flags and verify each bonus feature **working live** on the deployed URL.
+
+### Bonus 1: Live Pincode Serviceability Check
+*(Extends Track A's required 6-digit validation with proactive TMS serviceability lookup.)*
+- [ ] Enable `ENABLE_PINCODE_SERVICEABILITY=true` calling `GET /v1/pincodes/{pincode}` before confirming/writing any 6-digit pincode (with short per-key TTL cache to conserve the 30 rpm budget).
+- [ ] Handle all 3 rejection classes cleanly:
+  1. Malformed / non-6-digit (`40002`, `11001`) → instant local reject (no TMS call wasted).
+  2. Valid 6-digit format, **unserviceable** per TMS API → politely reject, preserve `line1` & `landmark`, suggest another pincode or keeping original address / RTO.
+  3. City/pincode mismatch warning (if TMS returns city metadata).
+- [ ] Log every serviceability lookup (`pincode`, `serviceable`, `cached`, `checked_at`) into `timeline_events`.
+- [ ] Display a live serviceability status badge in the `/ops` shipment timeline.
+- [ ] Verify live with both a malformed 5-digit pincode and an unserviceable 6-digit pincode.
+
+### Bonus 2: Native Hindi (Devanagari) & Tamil Script Quality
+*(Elevates Track A's mandatory 4-language support to verified native-script polish.)*
+- [ ] Enforce strict script mirroring:
+  - Devanagari input → natural Devanagari Hindi reply (not Roman Hinglish).
+  - Tamil script input → natural Tamil script reply (not Tanglish/English).
+  - Roman Hinglish input → natural Roman Hinglish reply.
+  - English input → English reply.
+- [ ] Add automated Unicode script-ratio assertions in `eval/run_eval.py` (Devanagari `U+0900–U+097F`, Tamil `U+0B80–U+0BFF`) to catch silent regressions to English/Roman script.
+- [ ] Manually review 10+ generated Hindi and Tamil multi-turn transcripts (including `address_update`, `must_reject_pincode`, `no_promise`, `rto`, `close_politely`) for natural phrasing, polite register, and zero hallucinated promises.
+- [ ] Confirm WhatsApp web chat and `/ops` console render Devanagari & Tamil fonts cleanly.
+
+### Bonus 3: Outbound Voice Call for Non-Responders (Last Priority)
+*(Highest implementation risk — start only after Track A, Track B, Bonus 1, and Bonus 2 are green.)*
+- [ ] Feature-flag via `ENABLE_VOICE_FALLBACK=true`.
+- [ ] **Trigger Rule:** Only after **exactly 1 unanswered chat reminder** AND `phone_hmac` **not** in `customer_opt_outs` AND `human_takeover == false` AND within allowed IST calling hours (e.g., 9 AM – 8 PM IST, configurable demo override).
+- [ ] **Provider Options (pick 1 based on available keys/credits):**
+  - **Exotel / Plivo** (best for Indian `+91` numbers)
+  - **Twilio Voice** (easy TwiML `<Gather>` / Media Streams; check trial restrictions for `+91`)
+  - **Vapi / Bolna / Retell** (fastest AI conversational voice agent in EN/HI/TA with webhook callbacks)
+- [ ] **Integration:**
+  - Idempotent call trigger keyed by `action_intent_id` (never call twice for the same NDR).
+  - Brief multilingual voice script: brand + last 4 digits of AWB, ask to confirm re-attempt slot or opt out / request RTO; **no discounts/refunds; "stop calling" writes to `customer_opt_outs`**.
+  - Webhook callback writes status (`initiated`, `ringing`, `answered`, `no_answer`, `failed`), summary, outcome, and `cost_inr` to `voice_calls` + `timeline_events`.
+  - Confirmed voice slot routes through the exact same `pending_writes` + mandatory reconciliation pipeline.
+  - Add a **"Trigger Voice Fallback"** button in `/ops` for escalated `no_reply` shipments to demo live.
+- [ ] Track actual per-call ₹ cost separately in cost reporting.
+
+### Bonus Verification Checklist
+- [ ] Live demo covering: unserviceable 6-digit pincode rejection + recovery + ops timeline badge, Devanagari multi-turn, Tamil script multi-turn, and non-responder voice call trigger + timeline update.
+- [ ] Dedicated **Bonus Features** section in `README.md` with sample transcripts/screenshots and live verification steps.
+
+---
+
+## 8. Top Traps to Avoid
+
+| Trap | Prevention |
+|---|---|
+| Masking address *before* extraction | Run secure local extraction → persist fields → mask PII → send only masked context to LLM. |
+| Using `ndr_id + action + payload` as idempotency key | Generate unique `action_intent_id` per confirmed logical action; reuse across retries; mint new key only for a genuinely new action. |
+| Treating lost-response reconciliation as optional | Always run mandatory `GET /v1/shipments/{awb}` after ambiguous write timeouts; never issue a replacement action. |
+| Shipment-only `STOP` flag | Persist permanent customer-level opt-out keyed by `phone_hmac` in `customer_opt_outs` and check before every outbound action on current and future shipments. |
+| Missing Hinglish opener / deferring HI or TA | Provide all 4 openers (`en`, `hinglish`, `hi`, `ta`) and mandatory language support in Track A; reserve strict native-script polish for Track C Bonus 2. |
+| Simultaneous human + AI replies | Re-check `human_takeover` and `customer_opt_outs` atomically in DB immediately before every outbound AI send or reminder. |
+| Using a hardcoded `TMS_API_KEY` in eval hooks | Always read & persist the `tms_api_key` passed into `POST /api/eval/conversations`. |
+| Losing `line1` / `landmark` on bad pincode | Merge extracted fields into `collected_json`; only reject/clear `pincode`. |
+| Mixing hypothetical WhatsApp fees into pilot cost | Report actual pilot web-chat/LLM/infra cost separately from projected WhatsApp Business API cost. |
+| Regex-overfitting to the 300 samples | Hidden tests rephrase everything — use LLM intent/slot extraction (on masked text) backed by deterministic validators. |
+| UTC vs IST / Sunday bugs | Always compute relative dates in `Asia/Kolkata` and reject/skip Sundays. |
+| Repo created before brief unlocked | Create a fresh public GitHub repo and push clean commits. |
+
+---
+
+## 9. Decisions Locked for Build
+
+1. **Stack:** FastAPI (Python) + React/Vite (TypeScript/Tailwind) + PostgreSQL.
+2. **LLM provider & model:** Gemini 2.5 Flash (Google AI API).
+3. **Deployment target:** Railway (backend + PostgreSQL) + Vercel (frontend).
+4. **Voice provider (Track C Bonus 3):** Deferred — focus on Track A, Track B, Bonus 1 & Bonus 2 first.

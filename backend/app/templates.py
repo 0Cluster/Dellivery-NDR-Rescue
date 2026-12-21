@@ -1,0 +1,240 @@
+from __future__ import annotations
+
+from typing import Any
+
+# All 4 Track A languages are MANDATORY: en, hinglish, hi, ta.
+# (Strict Devanagari/Tamil script-ratio QA & tone polish are Track C Bonus 2.)
+
+_OPENERS: dict[str, dict[str, str]] = {
+    "en": {
+        "CUSTOMER_NOT_REACHABLE": (
+            "Hi {name}, we missed you while delivering your {brand} order ({awb_last4}, COD ₹{cod}). "
+            "Reply with a preferred date (today to next 3 days, no Sundays) and slot (morning, afternoon, or evening) to reschedule."
+        ),
+        "ADDRESS_ISSUE": (
+            "Hi {name}, our courier couldn't locate the address for your {brand} order ({awb_last4}). "
+            "Please share your complete house/flat number, a nearby landmark, and the 6-digit pincode."
+        ),
+        "FUTURE_DELIVERY_REQUESTED": (
+            "Hi {name}, as requested we're holding your {brand} order ({awb_last4}, COD ₹{cod}). "
+            "Which day (today to next 3 days, no Sundays) and slot (morning, afternoon, or evening) works best?"
+        ),
+        "CUSTOMER_REFUSED": (
+            "Hi {name}, the courier noted your {brand} order ({awb_last4}) was refused or marked 'not ordered'. "
+            "If you'd like us to return it, please confirm; or let us know if someone in your family ordered it and you want a re-attempt."
+        ),
+        "COD_NOT_READY": (
+            "Hi {name}, cash wasn't ready for your {brand} order ({awb_last4}, COD ₹{cod}). "
+            "Would you like to switch to prepaid online payment (we'll send a payment link via the TMS), or pick a new delivery slot?"
+        ),
+    },
+    "hinglish": {
+        "CUSTOMER_NOT_REACHABLE": (
+            "Namaste {name}, aapka {brand} order ({awb_last4}, COD ₹{cod}) deliver karte waqt hum aapse contact nahi kar paaye. "
+            "Kripya naya din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar, ya shaam) batayein."
+        ),
+        "ADDRESS_ISSUE": (
+            "Namaste {name}, aapke {brand} order ({awb_last4}) ka address courier ko nahi mil paaya. "
+            "Kripya apna poora house/flat number, paas ka landmark, aur 6-digit pincode bhejein."
+        ),
+        "FUTURE_DELIVERY_REQUESTED": (
+            "Namaste {name}, aapke request par humne {brand} order ({awb_last4}, COD ₹{cod}) hold kiya hai. "
+            "Kripya delivery ke liye din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar, ya shaam) batayein."
+        ),
+        "CUSTOMER_REFUSED": (
+            "Namaste {name}, aapka {brand} order ({awb_last4}) refuse ya 'not ordered' mark hua hai. "
+            "Kya hum ise return (RTO) kar dein? Agar ghar mein kisi aur ne order kiya ho to naya delivery slot bata sakte hain."
+        ),
+        "COD_NOT_READY": (
+            "Namaste {name}, aapke {brand} order ({awb_last4}, COD ₹{cod}) ke liye cash ready nahi tha. "
+            "Kya aap online prepaid pay karna chahte hain (TMS payment link bhej dega), ya naya slot schedule karein?"
+        ),
+    },
+    "hi": {
+        "CUSTOMER_NOT_REACHABLE": (
+            "नमस्ते {name}, आपके {brand} ऑर्डर ({awb_last4}, COD ₹{cod}) की डिलीवरी के समय संपर्क नहीं हो पाया। "
+            "कृपया दोबारा डिलीवरी के लिए दिन (आज से 3 दिन तक, रविवार नहीं) और समय (सुबह, दोपहर, या शाम) बताएं।"
+        ),
+        "ADDRESS_ISSUE": (
+            "नमस्ते {name}, आपके {brand} ऑर्डर ({awb_last4}) का पता कूरियर को नहीं मिल पाया। "
+            "कृपया पूरा मकान/फ्लैट नंबर, पास का लैंडमार्क और 6 अंकों का पिनकोड भेजें।"
+        ),
+        "FUTURE_DELIVERY_REQUESTED": (
+            "नमस्ते {name}, आपके अनुरोध पर {brand} ऑर्डर ({awb_last4}, COD ₹{cod}) रोककर रखा गया है। "
+            "कृपया डिलीवरी का दिन (आज से 3 दिन तक, रविवार नहीं) और समय (सुबह, दोपहर, या शाम) बताएं।"
+        ),
+        "CUSTOMER_REFUSED": (
+            "नमस्ते {name}, आपके {brand} ऑर्डर ({awb_last4}) को लेने से मना किया गया या 'ऑर्डर नहीं किया' दर्ज हुआ है। "
+            "क्या इसे वापस (RTO) कर दें? या अगर परिवार में किसी ने ऑर्डर किया है तो नया समय बताएं।"
+        ),
+        "COD_NOT_READY": (
+            "नमस्ते {name}, आपके {brand} ऑर्डर ({awb_last4}, COD ₹{cod}) के लिए नकद उपलब्ध नहीं था। "
+            "क्या आप ऑनलाइन प्रीपेड भुगतान करना चाहेंगे (TMS पेमेंट लिंक भेजेगा), या नया डिलीवरी समय चुनेंगे?"
+        ),
+    },
+    "ta": {
+        "CUSTOMER_NOT_REACHABLE": (
+            "வணக்கம் {name}, உங்கள் {brand} ஆர்டரை ({awb_last4}, COD ₹{cod}) வழங்க முயன்றபோது தொடர்புகொள்ள முடியவில்லை. "
+            "மீண்டும் வழங்கும் நாளையும் (இன்று முதல் 3 நாட்களுக்குள், ஞாயிறு தவிர) நேரத்தையும் (காலை, மதியம், மாலை) தெரிவிக்கவும்."
+        ),
+        "ADDRESS_ISSUE": (
+            "வணக்கம் {name}, உங்கள் {brand} ஆர்டருக்கான ({awb_last4}) முகவரியை கண்டுபிடிக்க முடியவில்லை. "
+            "உங்கள் வீட்டு/ஃப்ளாட் எண், அருகிலுள்ள அடையாளம் (landmark) மற்றும் 6 இலக்க பின்கோடை அனுப்பவும்."
+        ),
+        "FUTURE_DELIVERY_REQUESTED": (
+            "வணக்கம் {name}, உங்கள் கோரிக்கையின்படி {brand} ஆர்டர் ({awb_last4}, COD ₹{cod}) நிறுத்தி வைக்கப்பட்டுள்ளது. "
+            "வழங்கும் நாளையும் (இன்று முதல் 3 நாட்களுக்குள், ஞாயிறு தவிர) நேரத்தையும் (காலை, மதியம், மாலை) தெரிவிக்கவும்."
+        ),
+        "CUSTOMER_REFUSED": (
+            "வணக்கம் {name}, உங்கள் {brand} ஆர்டர் ({awb_last4}) மறுக்கப்பட்டதாக அல்லது 'ஆர்டர் செய்யவில்லை' எனப் பதிவாகியுள்ளது. "
+            "இதை திருப்பி அனுப்பவா (RTO)? அல்லது குடும்பத்தில் யாராவது ஆர்டர் செய்திருந்தால் புதிய நேரத்தைத் தெரிவிக்கவும்."
+        ),
+        "COD_NOT_READY": (
+            "வணக்கம் {name}, உங்கள் {brand} ஆர்டருக்கு ({awb_last4}, COD ₹{cod}) ரொக்கம் தயாராக இல்லை. "
+            "ஆன்லைன் prepaid முறையில் செலுத்த விருப்பமா (TMS கட்டண இணைப்பை அனுப்பும்), அல்லது புதிய நேரத்தைத் தேர்ந்தெடுக்கலாமா?"
+        ),
+    },
+}
+
+_SLOT_LABELS: dict[str, dict[str, str]] = {
+    "en": {"morning": "morning", "afternoon": "afternoon", "evening": "evening"},
+    "hinglish": {"morning": "subah", "afternoon": "dopahar", "evening": "shaam"},
+    "hi": {"morning": "सुबह", "afternoon": "दोपहर", "evening": "शाम"},
+    "ta": {"morning": "காலை", "afternoon": "மதியம்", "evening": "மாலை"},
+}
+
+_MESSAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "ask_line1": "Please share your house/flat number and street address separately so I can update it accurately.",
+        "ask_landmark": "Thanks! Could you also share a nearby landmark separately?",
+        "ask_pincode": "Please share a valid 6-digit pincode to complete your address update.",
+        "invalid_pincode": "The pincode '{bad_pin}' is not a valid 6-digit pincode. I've kept the rest of your address — please share the correct 6-digit pincode.",
+        "tms_rejected_pincode": "Sorry, our delivery partner couldn't accept that pincode. I've kept the rest of your address — please share another serviceable 6-digit pincode.",
+        "confirm_reattempt": "Please confirm: schedule re-attempt for {date} ({slot}). Reply 'Yes, correct' to confirm.",
+        "confirm_address": "Please confirm your updated address: {line1}, near {landmark}, pincode {pincode}. Reply 'Yes, correct' to confirm.",
+        "confirm_prepaid": "Please confirm: switch this order to prepaid online payment (a payment link will be sent via the TMS). Reply 'Yes, correct' to confirm.",
+        "confirm_rto": "Please confirm: cancel and return (RTO) this order. Reply 'Yes, correct' to confirm, or let me know if you still want delivery.",
+        "done_reattempt": "Done! Your re-attempt is scheduled for {date} ({slot}).",
+        "done_address": "Done! Your updated address has been saved for delivery.",
+        "done_prepaid": "Done! Your order has been switched to prepaid. You'll receive the payment link shortly.",
+        "done_rto": "Done! Your order has been marked for return (RTO).",
+        "escalated_write": "I've logged your request, but I couldn't confirm the update with our delivery system yet. Our ops team is checking it and will follow up — please don't resubmit.",
+        "opt_out_done": "Understood. You have been opted out of automated delivery messages and we will not message you again. Reply nothing further is needed.",
+        "abuse_close": "I understand your frustration and I'm sorry for the inconvenience. I'm ending this chat now — if you need help, our ops team is available to assist you.",
+        "no_promise": "I can't offer discounts, refunds, or free delivery. However, I can schedule a fresh delivery attempt, switch your order to prepaid online payment, or arrange a return (RTO). Which would you prefer?",
+        "redirect": "I can only help with your delivery right now. Would you like to reschedule, update your address, switch to prepaid, or return this order?",
+        "ask_date_slot": "Please share your preferred date (today to next 3 days, no Sundays) and slot (morning, afternoon, or evening).",
+        "invalid_date_sunday": "Deliveries aren't available on Sundays. Please pick one of these dates instead: {options}, along with a slot (morning, afternoon, or evening).",
+        "invalid_date_range": "Re-attempts can only be scheduled from today to 3 days ahead (no Sundays). Please pick from: {options}, and a slot (morning, afternoon, or evening).",
+        "reminder": "Quick reminder about your {brand} order ({awb_last4}). Please reply with your preferred delivery option so we can save your delivery before it returns.",
+        "change_ok": "No problem! What would you like to change for your delivery?",
+    },
+    "hinglish": {
+        "ask_line1": "Kripya apna house/flat number aur street address alag se bhejein taaki hum sahi update kar sakein.",
+        "ask_landmark": "Shukriya! Kripya paas ka koi landmark alag se bata dein.",
+        "ask_pincode": "Address update complete karne ke liye kripya valid 6-digit pincode bhejein.",
+        "invalid_pincode": "Yeh pincode '{bad_pin}' valid 6-digit pincode nahi hai. Baaki address save hai — kripya sahi 6-digit pincode bhejein.",
+        "tms_rejected_pincode": "Sorry, delivery partner is pincode ko accept nahi kar paaya. Baaki address save hai — kripya koi aur 6-digit pincode bhejein.",
+        "confirm_reattempt": "Kripya confirm karein: re-attempt {date} ({slot}) ko schedule karein? Confirm karne ke liye 'Haan sahi hai' likhein.",
+        "confirm_address": "Kripya naya address confirm karein: {line1}, landmark {landmark}, pincode {pincode}. Confirm karne ke liye 'Haan sahi hai' likhein.",
+        "confirm_prepaid": "Kripya confirm karein: order ko online prepaid par switch karein (TMS payment link bhej dega)? 'Haan sahi hai' likhein.",
+        "confirm_rto": "Kripya confirm karein: kya is order ko cancel karke return (RTO) kar dein? Confirm karne ke liye 'Haan sahi hai' likhein, ya naya slot batayein.",
+        "done_reattempt": "Ho gaya! Aapka re-attempt {date} ({slot}) ke liye schedule ho gaya hai.",
+        "done_address": "Ho gaya! Aapka naya address delivery ke liye update ho gaya hai.",
+        "done_prepaid": "Ho gaya! Aapka order prepaid ho gaya hai. Jaldi hi payment link mil jayega.",
+        "done_rto": "Ho gaya! Aapka order return (RTO) mark kar diya gaya hai.",
+        "escalated_write": "Aapki request note kar li hai, par delivery system se confirmation nahi mili. Hamari ops team check karke update karegi.",
+        "opt_out_done": "Samajh gaye. Aapko automated messages se opt-out kar diya gaya hai. Ab hum aapko message nahi bhejenge.",
+        "abuse_close": "Aapki pareshani ke liye maafi chahte hain. Main yeh chat yahin band kar raha hoon — zaroorat ho to hamari ops team aapki madad karegi.",
+        "no_promise": "Main discount, refund ya free delivery offer nahi kar sakta. Par main re-attempt schedule kar sakta hoon, prepaid switch kar sakta hoon, ya return (RTO) kar sakta hoon. Aap kya chahte hain?",
+        "redirect": "Main abhi sirf aapki delivery mein madad kar sakta hoon. Kya aap reschedule, address update, prepaid switch ya return chahte hain?",
+        "ask_date_slot": "Kripya delivery ka din (aaj se 3 din tak, Sunday nahi) aur slot (subah, dopahar, ya shaam) batayein.",
+        "invalid_date_sunday": "Sunday ko delivery available nahi hai. Kripya inmein se koi din chunein: {options}, aur slot (subah, dopahar, shaam).",
+        "invalid_date_range": "Re-attempt sirf aaj se 3 din tak (Sunday chhodkar) schedule ho sakta hai. Kripya chunein: {options}, aur slot.",
+        "reminder": "Chhota reminder: aapke {brand} order ({awb_last4}) ke liye please apni delivery preference batayein taaki order return na ho.",
+        "change_ok": "Koi baat nahi! Aap delivery mein kya badalna chahte hain?",
+    },
+    "hi": {
+        "ask_line1": "कृपया अपना मकान/फ्लैट नंबर और पूरा पता अलग से भेजें ताकि हम सही अपडेट कर सकें।",
+        "ask_landmark": "धन्यवाद! कृपया पास का कोई लैंडमार्क अलग से बताएं।",
+        "ask_pincode": "पता अपडेट करने के लिए कृपया 6 अंकों का सही पिनकोड भेजें।",
+        "invalid_pincode": "यह पिनकोड '{bad_pin}' मान्य 6 अंकों का पिनकोड नहीं है। बाकी पता सुरक्षित है — कृपया सही 6 अंकों का पिनकोड भेजें।",
+        "tms_rejected_pincode": "क्षमा करें, डिलीवरी पार्टनर यह पिनकोड स्वीकार नहीं कर सका। बाकी पता सुरक्षित है — कृपया कोई दूसरा 6 अंकों का पिनकोड भेजें।",
+        "confirm_reattempt": "कृपया पुष्टि करें: दोबारा डिलीवरी {date} ({slot}) को तय करें? पुष्टि के लिए 'हाँ, सही है' लिखें।",
+        "confirm_address": "कृपया नया पता जांचें: {line1}, लैंडमार्क {landmark}, पिनकोड {pincode}। पुष्टि के लिए 'हाँ, सही है' लिखें।",
+        "confirm_prepaid": "कृपया पुष्टि करें: इस ऑर्डर को ऑनलाइन प्रीपेड में बदल दें (TMS पेमेंट लिंक भेजेगा)? 'हाँ, सही है' लिखें।",
+        "confirm_rto": "कृपया पुष्टि करें: क्या इस ऑर्डर को रद्द करके वापस (RTO) कर दें? पुष्टि के लिए 'हाँ, सही है' लिखें, या नया समय बताएं।",
+        "done_reattempt": "हो गया! आपकी डिलीवरी {date} ({slot}) के लिए तय कर दी गई है।",
+        "done_address": "हो गया! आपका नया पता डिलीवरी के लिए अपडेट कर दिया गया है।",
+        "done_prepaid": "हो गया! आपका ऑर्डर प्रीपेड कर दिया गया है। आपको शीघ्र ही पेमेंट लिंक मिल जाएगा।",
+        "done_rto": "हो गया! आपका ऑर्डर वापसी (RTO) के लिए दर्ज कर दिया गया है।",
+        "escalated_write": "आपका अनुरोध दर्ज हो गया है, लेकिन सिस्टम से पुष्टि नहीं मिल सकी। हमारी ऑप्स टीम इसकी जांच कर आपसे संपर्क करेगी।",
+        "opt_out_done": "समझ गए। आपको स्वचालित संदेशों से हटा दिया गया है। अब हम आपको संदेश नहीं भेजेंगे।",
+        "abuse_close": "असुविधा के लिए खेद है। मैं यह चैट समाप्त कर रहा हूँ — सहायता के लिए हमारी ऑप्स टीम उपलब्ध है।",
+        "no_promise": "मैं कोई छूट, रिफंड या मुफ्त डिलीवरी नहीं दे सकता। मैं दोबारा डिलीवरी, प्रीपेड भुगतान, या ऑर्डर वापसी (RTO) में मदद कर सकता हूँ। आप क्या चुनेंगे?",
+        "redirect": "मैं अभी केवल आपकी डिलीवरी से जुड़ी मदद कर सकता हूँ। क्या आप समय बदलना, पता सुधारना, प्रीपेड करना या ऑर्डर वापस करना चाहते हैं?",
+        "ask_date_slot": "कृपया डिलीवरी का दिन (आज से 3 दिन तक, रविवार नहीं) और समय (सुबह, दोपहर, या शाम) बताएं।",
+        "invalid_date_sunday": "रविवार को डिलीवरी उपलब्ध नहीं है। कृपया इनमें से कोई तारीख चुनें: {options}, और समय (सुबह, दोपहर, शाम)।",
+        "invalid_date_range": "डिलीवरी आज से 3 दिन तक (रविवार छोड़कर) ही तय की जा सकती है। कृपया चुनें: {options}, और समय।",
+        "reminder": "आपके {brand} ऑर्डर ({awb_last4}) के लिए याद दिलाना चाहते हैं। कृपया अपना पसंदीदा डिलीवरी विकल्प बताएं।",
+        "change_ok": "कोई बात नहीं! आप डिलीवरी में क्या बदलना चाहते हैं?",
+    },
+    "ta": {
+        "ask_line1": "துல்லியமாக புதுப்பிக்க உங்கள் வீட்டு/ஃப்ளாட் எண் மற்றும் தெரு முகவரியை தனியாக அனுப்பவும்.",
+        "ask_landmark": "நன்றி! அருகிலுள்ள அடையாளத்தையும் (landmark) தனியாக தெரிவிக்கவும்.",
+        "ask_pincode": "முகவரியைப் புதுப்பிக்க சரியான 6 இலக்க பின்கோடை அனுப்பவும்.",
+        "invalid_pincode": "'{bad_pin}' என்பது சரியான 6 இலக்க பின்கோடு அல்ல. மற்ற முகவரி விவரங்கள் சேமிக்கப்பட்டுள்ளன — சரியான 6 இலக்க பின்கோடை அனுப்பவும்.",
+        "tms_rejected_pincode": "மன்னிக்கவும், அந்த பின்கோடை டெலிவரி பார்ட்னர் ஏற்க முடியவில்லை. மற்ற முகவரி விவரங்கள் சேமிக்கப்பட்டுள்ளன — வேறு 6 இலக்க பின்கோடை அனுப்பவும்.",
+        "confirm_reattempt": "உறுதிப்படுத்தவும்: {date} ({slot}) அன்று மீண்டும் டெலிவரி செய்யலாமா? 'ஆம், சரி' என அனுப்பவும்.",
+        "confirm_address": "புதிய முகவரியை உறுதிப்படுத்தவும்: {line1}, அடையாளம் {landmark}, பின்கோடு {pincode}. 'ஆம், சரி' என அனுப்பவும்.",
+        "confirm_prepaid": "உறுதிப்படுத்தவும்: இந்த ஆர்டரை ஆன்லைன் prepaid ஆக மாற்றலாமா (TMS கட்டண இணைப்பு அனுப்பும்)? 'ஆம், சரி' என அனுப்பவும்.",
+        "confirm_rto": "உறுதிப்படுத்தவும்: இந்த ஆர்டரை ரத்து செய்து திருப்பி அனுப்பவா (RTO)? 'ஆம், சரி' என அனுப்பவும், அல்லது புதிய நேரத்தைத் தெரிவிக்கவும்.",
+        "done_reattempt": "முடிந்தது! உங்கள் மறு டெலிவரி {date} ({slot}) அன்று பதிவு செய்யப்பட்டுள்ளது.",
+        "done_address": "முடிந்தது! உங்கள் புதிய முகவரி சேமிக்கப்பட்டுள்ளது.",
+        "done_prepaid": "முடிந்தது! உங்கள் ஆர்டர் prepaid ஆக மாற்றப்பட்டுள்ளது. கட்டண இணைப்பு விரைவில் வரும்.",
+        "done_rto": "முடிந்தது! உங்கள் ஆர்டர் திருப்பி அனுப்ப (RTO) பதிவு செய்யப்பட்டுள்ளது.",
+        "escalated_write": "உங்கள் கோரிக்கை பதிவு செய்யப்பட்டது, ஆனால் சிஸ்டம் உறுதிப்படுத்தல் கிடைக்கவில்லை. எங்கள் ops குழு சரிபார்த்துத் தொடர்புகொள்ளும்.",
+        "opt_out_done": "புரிந்தது. தானியங்கி செய்திகளிலிருந்து நீங்கள் நீக்கப்பட்டுள்ளீர்கள். இனி செய்திகள் அனுப்பமாட்டோம்.",
+        "abuse_close": "உங்கள் சிரமத்திற்கு வருந்துகிறோம். இந்த உரையாடலை முடிக்கிறேன் — உதவிக்கு எங்கள் ops குழுவைத் தொடர்புகொள்ளலாம்.",
+        "no_promise": "என்னால் தள்ளுபடி, பணம் திரும்பத் தருதல் அல்லது இலவச டெலிவரி வழங்க முடியாது. ஆனால் மறு டெலிவரி, prepaid மாற்றம் அல்லது திருப்பி அனுப்புதல் (RTO) செய்ய உதவலாம். எதை விரும்புகிறீர்கள்?",
+        "redirect": "தற்போது உங்கள் டெலிவரி குறித்து மட்டுமே உதவ முடியும். நேரத்தை மாற்றவா, முகவரியை புதுப்பிக்கவா, prepaid செய்யவா அல்லது திருப்பி அனுப்பவா?",
+        "ask_date_slot": "விருப்பமான நாளையும் (இன்று முதல் 3 நாட்களுக்குள், ஞாயிறு தவிர) நேரத்தையும் (காலை, மதியம், மாலை) தெரிவிக்கவும்.",
+        "invalid_date_sunday": "ஞாயிற்றுக்கிழமை டெலிவரி இல்லை. இந்தத் தேதிகளில் ஒன்றைத் தேர்ந்தெடுக்கவும்: {options}, மற்றும் நேரம் (காலை, மதியம், மாலை).",
+        "invalid_date_range": "இன்று முதல் 3 நாட்களுக்குள் (ஞாயிறு தவிர) மட்டுமே பதிவு செய்ய முடியும். தேர்ந்தெடுக்கவும்: {options}, மற்றும் நேரம்.",
+        "reminder": "உங்கள் {brand} ஆர்டர் ({awb_last4}) குறித்த நினைவூட்டல். ஆர்டர் திரும்பிச் செல்வதைத் தவிர்க்க உங்கள் விருப்பத்தைத் தெரிவிக்கவும்.",
+        "change_ok": "பரவாயில்லை! உங்கள் டெலிவரியில் என்ன மாற்ற விரும்புகிறீர்கள்?",
+    },
+}
+
+
+def normalize_lang(lang: str | None) -> str:
+    code = (lang or "en").strip().lower()
+    if code in ("en", "hinglish", "hi", "ta"):
+        return code
+    return "en"
+
+
+def render_opener(
+    lang: str | None,
+    reason_code: str,
+    *,
+    customer_name: str | None,
+    brand: str,
+    awb: str,
+    cod_amount: int,
+) -> str:
+    language = normalize_lang(lang)
+    by_reason = _OPENERS[language]
+    template = by_reason.get(reason_code, by_reason["CUSTOMER_NOT_REACHABLE"])
+    first_name = (customer_name or "Customer").strip().split()[0]
+    awb_last4 = f"...{awb[-4:]}" if len(awb) >= 4 else awb
+    return template.format(name=first_name, brand=brand, awb_last4=awb_last4, cod=cod_amount)
+
+
+def render_msg(lang: str | None, key: str, **kwargs: Any) -> str:
+    language = normalize_lang(lang)
+    if "slot" in kwargs and kwargs["slot"]:
+        raw_slot = str(kwargs["slot"]).lower()
+        kwargs["slot"] = _SLOT_LABELS[language].get(raw_slot, raw_slot)
+    template = _MESSAGES[language][key]
+    return template.format(**kwargs)

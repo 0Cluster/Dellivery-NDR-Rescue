@@ -1,0 +1,499 @@
+from __future__ import annotations
+
+import logging
+import statistics
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db import get_db_session
+from app.ingestion import is_customer_opted_out
+from app.models import (
+    Conversation,
+    Message,
+    PendingWrite,
+    Shipment,
+    TimelineEvent,
+    UsageLog,
+    utcnow,
+)
+from app.security import CryptoBox
+from app.tms_client import TMSClient
+from app.write_executor import retry_pending_write
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/ops", tags=["ops"])
+
+_RESCUED_OUTCOMES = ("reattempt", "address_update", "prepaid")
+
+
+class TakeoverRequest(BaseModel):
+    enabled: bool
+    actor: str = Field(default="ops_agent", min_length=1, max_length=64)
+
+
+class OpsMessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+    actor: str = Field(default="ops_agent", min_length=1, max_length=64)
+
+
+class ResolveRequest(BaseModel):
+    outcome: str = Field(default="ops_resolved", min_length=1, max_length=64)
+    actor: str = Field(default="ops_agent", min_length=1, max_length=64)
+
+
+def get_ops_tms_client() -> TMSClient:
+    return TMSClient()
+
+
+def get_ops_crypto() -> CryptoBox:
+    settings = get_settings()
+    return CryptoBox(
+        settings.data_encryption_key or None,
+        fallback_secret=settings.phone_hmac_pepper if settings.app_env == "development" else None,
+    )
+
+
+def _iso(dt: datetime | None) -> str | None:
+    return dt.isoformat() if dt else None
+
+
+def _phone_hint(phone_hmac: str | None) -> str | None:
+    if not phone_hmac:
+        return None
+    return f"id:{phone_hmac[:8]}"
+
+
+@router.get("/metrics")
+async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
+    """Live KPI strip + honest actual pilot web-chat/LLM cost (no hypothetical WA fees mixed in)."""
+    total_shipments = int(
+        (await session.execute(select(func.count(Shipment.awb)))).scalar() or 0
+    )
+    convs = (await session.execute(select(Conversation))).scalars().all()
+    opted_out_shipments = int(
+        (await session.execute(select(func.count(Shipment.awb)).where(Shipment.opted_out.is_(True)))).scalar()
+        or 0
+    )
+
+    total_contacted = len(convs)
+    resolved_convs = [c for c in convs if c.state == "resolved"]
+    rescued_convs = [c for c in convs if c.outcome in _RESCUED_OUTCOMES]
+    escalated_convs = [c for c in convs if c.state == "escalated"]
+    takeover_convs = [c for c in convs if c.human_takeover]
+
+    ttr_minutes: list[float] = []
+    for c in convs:
+        if c.resolved_at and c.created_at:
+            diff_sec = (c.resolved_at - c.created_at).total_seconds()
+            if diff_sec >= 0:
+                ttr_minutes.append(diff_sec / 60.0)
+
+    median_ttr = round(statistics.median(ttr_minutes), 1) if ttr_minutes else None
+    rescued_count = len(rescued_convs)
+    rescued_pct = round((rescued_count / total_contacted) * 100.0, 1) if total_contacted else 0.0
+
+    actual_llm_cost_inr = float(
+        (await session.execute(select(func.coalesce(func.sum(UsageLog.cost_inr), 0.0)))).scalar()
+        or 0.0
+    )
+    actual_cost_per_rescued = (
+        round(actual_llm_cost_inr / rescued_count, 4) if rescued_count else None
+    )
+
+    pending_escalated = int(
+        (
+            await session.execute(
+                select(func.count(PendingWrite.action_intent_id)).where(
+                    PendingWrite.status == "escalated"
+                )
+            )
+        ).scalar()
+        or 0
+    )
+
+    return {
+        "total_shipments": total_shipments,
+        "total_contacted": total_contacted,
+        "resolved": len(resolved_convs),
+        "rescued": rescued_count,
+        "rescued_pct": rescued_pct,
+        "escalated": len(escalated_convs),
+        "escalated_writes": pending_escalated,
+        "opted_out": opted_out_shipments,
+        "human_takeover_active": len(takeover_convs),
+        "median_time_to_resolve_minutes": median_ttr,
+        # Honest pilot cost reporting: actual LLM spend on web-chat pilot only.
+        "actual_pilot_llm_cost_inr": round(actual_llm_cost_inr, 4),
+        "actual_cost_per_rescued_inr": actual_cost_per_rescued,
+        "cost_scope_note": "Actual pilot web-chat LLM spend only (excludes hypothetical WhatsApp Business API charges).",
+    }
+
+
+@router.get("/shipments")
+async def list_shipments(
+    reason_code: str | None = Query(default=None),
+    status: str | None = Query(default=None),
+    brand: str | None = Query(default=None),
+    language: str | None = Query(default=None),
+    escalated: bool | None = Query(default=None),
+    opted_out: bool | None = Query(default=None),
+    q: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    stmt = select(Shipment).order_by(desc(Shipment.updated_at))
+    if reason_code:
+        stmt = stmt.where(Shipment.reason_code == reason_code)
+    if status:
+        stmt = stmt.where(Shipment.status == status)
+    if brand:
+        stmt = stmt.where(Shipment.brand == brand)
+    if opted_out is not None:
+        stmt = stmt.where(Shipment.opted_out.is_(opted_out))
+    if q:
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Shipment.awb.ilike(pattern), Shipment.ndr_id.ilike(pattern)))
+
+    shipments = (await session.execute(stmt.limit(limit))).scalars().all()
+    awbs = [s.awb for s in shipments]
+
+    latest_conv_by_awb: dict[str, Conversation] = {}
+    last_msg_by_conv: dict[str, Message] = {}
+    if awbs:
+        convs = (
+            await session.execute(
+                select(Conversation)
+                .where(Conversation.awb.in_(awbs))
+                .order_by(desc(Conversation.updated_at))
+            )
+        ).scalars().all()
+        for c in convs:
+            latest_conv_by_awb.setdefault(c.awb, c)
+
+        conv_ids = [c.id for c in latest_conv_by_awb.values()]
+        if conv_ids:
+            msgs = (
+                await session.execute(
+                    select(Message)
+                    .where(Message.conversation_id.in_(conv_ids))
+                    .order_by(desc(Message.created_at))
+                )
+            ).scalars().all()
+            for m in msgs:
+                last_msg_by_conv.setdefault(m.conversation_id, m)
+
+    items: list[dict[str, Any]] = []
+    for s in shipments:
+        conv = latest_conv_by_awb.get(s.awb)
+        conv_lang = conv.language if conv else (s.preferred_language or "en")
+        conv_escalated = bool(conv and conv.state == "escalated")
+        if language and conv_lang != language:
+            continue
+        if escalated is not None and conv_escalated != escalated:
+            continue
+        last_msg = last_msg_by_conv.get(conv.id) if conv else None
+        items.append(
+            {
+                "awb": s.awb,
+                "ndr_id": s.ndr_id,
+                "brand": s.brand,
+                "reason_code": s.reason_code,
+                "city": (s.address_json or {}).get("city"),
+                "cod_amount": s.cod_amount,
+                "payment_mode": s.payment_mode,
+                "attempt_no": s.attempt_no,
+                "status": s.status,
+                "opted_out": s.opted_out,
+                "language": conv_lang,
+                "conversation_id": conv.id if conv else None,
+                "conversation_state": conv.state if conv else "uncontacted",
+                "human_takeover": bool(conv.human_takeover) if conv else False,
+                "outcome": conv.outcome if conv else None,
+                "reminder_sent_at": _iso(conv.reminder_sent_at) if conv else None,
+                "last_message": (last_msg.text[:100] if last_msg else None),
+                "last_message_sender": (last_msg.sender if last_msg else None),
+                "updated_at": _iso(conv.updated_at if conv else s.updated_at),
+            }
+        )
+
+    # Dynamic filter facets
+    brands = sorted(
+        b for b in (await session.execute(select(Shipment.brand).distinct())).scalars().all() if b
+    )
+    reasons = sorted(
+        r
+        for r in (await session.execute(select(Shipment.reason_code).distinct())).scalars().all()
+        if r
+    )
+
+    return {
+        "items": items,
+        "count": len(items),
+        "facets": {
+            "brands": brands,
+            "reason_codes": reasons,
+            "languages": ["en", "hinglish", "hi", "ta"],
+        },
+        "synced_at": _iso(utcnow()),
+    }
+
+
+@router.get("/shipments/{awb}")
+async def get_shipment_detail(
+    awb: str, session: AsyncSession = Depends(get_db_session)
+) -> dict[str, Any]:
+    shipment = await session.get(Shipment, awb)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail="Shipment not found.")
+
+    conv = (
+        await session.execute(
+            select(Conversation)
+            .where(Conversation.awb == awb)
+            .order_by(desc(Conversation.updated_at))
+        )
+    ).scalars().first()
+
+    messages: list[dict[str, Any]] = []
+    if conv is not None:
+        rows = (
+            await session.execute(
+                select(Message)
+                .where(Message.conversation_id == conv.id)
+                .order_by(Message.created_at)
+            )
+        ).scalars().all()
+        messages = [
+            {
+                "id": m.id,
+                "sender": m.sender,
+                "text": m.text,
+                "masked_text": m.masked_text,
+                "created_at": _iso(m.created_at),
+            }
+            for m in rows
+        ]
+
+    timeline_rows = (
+        await session.execute(
+            select(TimelineEvent)
+            .where(TimelineEvent.awb == awb)
+            .order_by(TimelineEvent.created_at)
+        )
+    ).scalars().all()
+    write_rows = (
+        await session.execute(
+            select(PendingWrite)
+            .where(PendingWrite.awb == awb)
+            .order_by(desc(PendingWrite.created_at))
+        )
+    ).scalars().all()
+
+    return {
+        "shipment": {
+            "awb": shipment.awb,
+            "ndr_id": shipment.ndr_id,
+            "brand": shipment.brand,
+            "reason_code": shipment.reason_code,
+            "courier_remark": shipment.courier_remark,
+            "attempt_no": shipment.attempt_no,
+            "attempted_at": _iso(shipment.attempted_at),
+            "payment_mode": shipment.payment_mode,
+            "cod_amount": shipment.cod_amount,
+            "customer_name": shipment.customer_name,
+            "phone_ref": _phone_hint(shipment.phone_hmac),
+            "preferred_language": shipment.preferred_language,
+            "address": shipment.address_json,
+            "items": shipment.items_json,
+            "status": shipment.status,
+            "opted_out": shipment.opted_out,
+            "last_reconciled_at": _iso(shipment.last_reconciled_at),
+        },
+        "conversation": (
+            {
+                "id": conv.id,
+                "channel": conv.channel,
+                "state": conv.state,
+                "language": conv.language,
+                "human_takeover": conv.human_takeover,
+                "outcome": conv.outcome,
+                "reminder_sent_at": _iso(conv.reminder_sent_at),
+                "collected_summary": {
+                    "has_line1": bool(((conv.collected_json or {}).get("address") or {}).get("line1")),
+                    "has_landmark": bool(((conv.collected_json or {}).get("address") or {}).get("landmark")),
+                    "pincode": ((conv.collected_json or {}).get("address") or {}).get("pincode"),
+                    "pending_action": ((conv.collected_json or {}).get("pending_action") or {}).get("action"),
+                },
+                "created_at": _iso(conv.created_at),
+                "updated_at": _iso(conv.updated_at),
+                "resolved_at": _iso(conv.resolved_at),
+            }
+            if conv
+            else None
+        ),
+        "messages": messages,
+        "timeline": [
+            {
+                "id": ev.id,
+                "event_type": ev.event_type,
+                "actor": ev.actor,
+                "metadata": ev.metadata_json,
+                "created_at": _iso(ev.created_at),
+            }
+            for ev in timeline_rows
+        ],
+        "pending_writes": [
+            {
+                "action_intent_id": pw.action_intent_id,
+                "idempotency_key": pw.idempotency_key,
+                "action": pw.action,
+                "status": pw.status,
+                "attempts": pw.attempts,
+                "last_http_status": pw.last_http_status,
+                "last_error": pw.last_error,
+                "created_at": _iso(pw.created_at),
+                "updated_at": _iso(pw.updated_at),
+            }
+            for pw in write_rows
+        ],
+        "synced_at": _iso(utcnow()),
+    }
+
+
+@router.post("/conversations/{conversation_id}/takeover")
+async def set_human_takeover(
+    conversation_id: str,
+    body: TakeoverRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    conv.human_takeover = body.enabled
+    conv.updated_at = utcnow()
+    session.add(
+        TimelineEvent(
+            awb=conv.awb,
+            event_type="human_takeover_started" if body.enabled else "human_takeover_ended",
+            actor=body.actor,
+            metadata_json={"conversation_id": conv.id},
+        )
+    )
+    await session.commit()
+    return {"conversation_id": conv.id, "human_takeover": conv.human_takeover}
+
+
+@router.post("/conversations/{conversation_id}/messages")
+async def send_ops_message(
+    conversation_id: str,
+    body: OpsMessageRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    if not conv.human_takeover:
+        raise HTTPException(
+            status_code=409,
+            detail="Enable human takeover before sending a manual ops message.",
+        )
+
+    shipment = await session.get(Shipment, conv.awb)
+    phone_hmac = conv.phone_hmac or (shipment.phone_hmac if shipment else None)
+    if conv.state == "opted_out" or await is_customer_opted_out(session, phone_hmac):
+        raise HTTPException(
+            status_code=409,
+            detail="Customer has permanently opted out (STOP). Outbound messaging is blocked.",
+        )
+
+    msg = Message(
+        conversation_id=conv.id,
+        sender="ops",
+        text=body.text.strip(),
+        masked_text=body.text.strip(),
+    )
+    session.add(msg)
+    conv.updated_at = utcnow()
+    session.add(
+        TimelineEvent(
+            awb=conv.awb,
+            event_type="ops_message_sent",
+            actor=body.actor,
+            metadata_json={"conversation_id": conv.id},
+        )
+    )
+    await session.commit()
+    return {
+        "id": msg.id,
+        "sender": msg.sender,
+        "text": msg.text,
+        "created_at": _iso(msg.created_at),
+    }
+
+
+@router.post("/conversations/{conversation_id}/resolve")
+async def resolve_conversation(
+    conversation_id: str,
+    body: ResolveRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    conv.state = "resolved"
+    conv.outcome = body.outcome
+    conv.resolved_at = utcnow()
+    conv.updated_at = utcnow()
+    session.add(
+        TimelineEvent(
+            awb=conv.awb,
+            event_type="ops_resolved",
+            actor=body.actor,
+            metadata_json={"conversation_id": conv.id, "outcome": body.outcome},
+        )
+    )
+    await session.commit()
+    return {"conversation_id": conv.id, "state": conv.state, "outcome": conv.outcome}
+
+
+@router.post("/writes/{action_intent_id}/retry")
+async def manual_retry_write(
+    action_intent_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    tms_client: TMSClient = Depends(get_ops_tms_client),
+    crypto: CryptoBox = Depends(get_ops_crypto),
+) -> dict[str, Any]:
+    pending = await session.get(PendingWrite, action_intent_id)
+    if pending is None:
+        raise HTTPException(status_code=404, detail="PendingWrite not found.")
+
+    settings = get_settings()
+    api_key = ""
+    if pending.conversation_id:
+        conv = await session.get(Conversation, pending.conversation_id)
+        if conv and conv.tms_api_key_enc:
+            api_key = crypto.decrypt(conv.tms_api_key_enc) or ""
+    if not api_key:
+        api_key = settings.tms_api_key
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No TMS API key available for retry.")
+
+    result = await retry_pending_write(
+        session, tms_client, action_intent_id, api_key=api_key, actor="ops"
+    )
+    return {
+        "action_intent_id": result.action_intent_id,
+        "idempotency_key": result.idempotency_key,
+        "outcome": result.outcome,
+        "reconciled": result.reconciled,
+        "attempts": result.attempts,
+        "error": result.error,
+    }

@@ -1,0 +1,115 @@
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Clock,
+  IndianRupee,
+  MessageSquare,
+  TrendingUp,
+} from "lucide-react";
+import type { OpsMetrics } from "../types";
+import { formatCurrencyINR } from "../utils/format";
+
+export default function OpsKpiBar({ metrics }: { metrics: OpsMetrics | null }) {
+  const m = metrics;
+
+  const cards = [
+    {
+      label: "Contacted",
+      value: m ? String(m.total_contacted) : "—",
+      sub: m ? `${m.total_shipments} total NDRs` : "Loading…",
+      icon: MessageSquare,
+      accent: "text-sky-600 bg-sky-50",
+    },
+    {
+      label: "Resolved",
+      value: m ? String(m.resolved) : "—",
+      sub: m ? `${m.rescued} rescued` : "—",
+      icon: CheckCircle2,
+      accent: "text-emerald-600 bg-emerald-50",
+    },
+    {
+      label: "Rescued %",
+      value: m ? `${m.rescued_pct.toFixed(1)}%` : "—",
+      sub: "Target: >70% re-attempt",
+      icon: TrendingUp,
+      accent: "text-emerald-700 bg-emerald-50",
+    },
+    {
+      label: "Escalated",
+      value: m ? String(m.escalated) : "—",
+      sub:
+        m && m.escalated_writes > 0
+          ? `${m.escalated_writes} write(s) need retry`
+          : m
+          ? `${m.human_takeover_active} active takeover`
+          : "—",
+      icon: AlertTriangle,
+      accent:
+        m && (m.escalated > 0 || m.escalated_writes > 0)
+          ? "text-rose-600 bg-rose-50"
+          : "text-slate-600 bg-slate-100",
+    },
+    {
+      label: "Opted Out",
+      value: m ? String(m.opted_out) : "—",
+      sub: "Permanent STOP",
+      icon: Ban,
+      accent: "text-amber-700 bg-amber-50",
+    },
+    {
+      label: "Median TTR",
+      value:
+        m && m.median_time_to_resolve_minutes !== null
+          ? `${m.median_time_to_resolve_minutes.toFixed(1)}m`
+          : "—",
+      sub: "Target: <120m (2h)",
+      icon: Clock,
+      accent: "text-indigo-600 bg-indigo-50",
+    },
+    {
+      label: "Actual Pilot LLM",
+      value:
+        m && m.actual_cost_per_rescued_inr !== null
+          ? `${formatCurrencyINR(m.actual_cost_per_rescued_inr, 3)}`
+          : m
+          ? formatCurrencyINR(m.actual_pilot_llm_cost_inr, 3)
+          : "—",
+      sub:
+        m && m.actual_cost_per_rescued_inr !== null
+          ? `per rescued • total ${formatCurrencyINR(m.actual_pilot_llm_cost_inr, 2)}`
+          : "web-chat LLM spend only",
+      tooltip: m?.cost_scope_note,
+      icon: IndianRupee,
+      accent: "text-teal-700 bg-teal-50",
+    },
+  ];
+
+  return (
+    <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+      {cards.map((c) => {
+        const Icon = c.icon;
+        return (
+          <div
+            key={c.label}
+            title={c.tooltip}
+            className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[11px] font-medium text-slate-500">
+                {c.label}
+              </span>
+              <span className={`rounded-md p-1 ${c.accent}`}>
+                <Icon className="h-3.5 w-3.5" />
+              </span>
+            </div>
+            <div className="mt-1.5 text-xl font-bold tracking-tight text-slate-900">
+              {c.value}
+            </div>
+            <div className="mt-0.5 truncate text-[10px] text-slate-500">{c.sub}</div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}

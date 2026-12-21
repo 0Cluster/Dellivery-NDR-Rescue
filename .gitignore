@@ -1,0 +1,37 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Vite
+node_modules/
+frontend/dist/
+*.local
+
+# Databases / local state
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs & coverage
+*.log
+htmlcov/
+.coverage
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+
+# Pilot pack dataset (keep local; point DATA_DIR here for evals)
+1797841775583-dellivery_pack_v1.1/

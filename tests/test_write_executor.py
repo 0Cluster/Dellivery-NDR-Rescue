@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Conversation, PendingWrite, Shipment, TimelineEvent
+from app.tms_client import PerKeyRateLimiter, TMSClient
+from app.write_executor import execute_confirmed_action, retry_pending_write
+
+
+async def _seed_shipment(session: AsyncSession, awb: str = "DLV100", ndr_id: str = "NDR100") -> Shipment:
+    shipment = Shipment(
+        awb=awb,
+        ndr_id=ndr_id,
+        brand="Bewakoof",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=499,
+        status="open",
+    )
+    session.add(shipment)
+    await session.commit()
+    return shipment
+
+
+async def test_dropped_response_reuses_key_reconciles_and_writes_once(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLV200", ndr_id="NDR200")
+
+    # Simulated TMS state: write succeeds server-side, response ALWAYS dropped!
+    tms_writes: dict[str, dict] = {}
+    seen_keys: list[str] = []
+    get_shipment_calls = 0
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal get_shipment_calls
+        if request.method == "POST" and request.url.path == "/v1/shipments/DLV200/reattempt":
+            idem_key = request.headers["Idempotency-Key"]
+            seen_keys.append(idem_key)
+            if idem_key not in tms_writes:
+                tms_writes[idem_key] = {"date": "2026-12-22", "slot": "afternoon"}
+            # Drop the response every time even though the TMS persisted the write!
+            raise httpx.ReadTimeout("connection lost after server commit", request=request)
+
+        if request.method == "GET" and request.url.path == "/v1/shipments/DLV200":
+            get_shipment_calls += 1
+            return httpx.Response(
+                200,
+                json={
+                    "awb": "DLV200",
+                    "status": "reattempt_scheduled",
+                    "reattempt": {"date": "2026-12-22", "slot": "afternoon"},
+                    "timeline": [{"event": "reattempt_scheduled", "date": "2026-12-22", "slot": "afternoon"}],
+                },
+            )
+        return httpx.Response(404)
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+        sleep_fn=fake_sleep,
+        max_retries=2,
+    )
+
+    async with client:
+        result = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV200",
+            ndr_id="NDR200",
+            action="reattempt",
+            payload={"date": "2026-12-22", "slot": "afternoon", "note": "confirmed"},
+            api_key="tenant-key-1",
+        )
+
+    assert result is not None
+    assert result.outcome == "reconciled"
+    assert result.reconciled is True
+    assert result.confirmed is True
+    # Every retry reused the EXACT same Idempotency-Key
+    assert len(seen_keys) == 3
+    assert len(set(seen_keys)) == 1
+    assert seen_keys[0] == result.idempotency_key
+    # TMS persisted exactly ONE logical write
+    assert len(tms_writes) == 1
+    # Mandatory GET /v1/shipments/{awb} reconciliation executed
+    assert get_shipment_calls == 1
+
+    pw = await db_session.get(PendingWrite, result.action_intent_id)
+    assert pw is not None and pw.status == "reconciled"
+    shipment = await db_session.get(Shipment, "DLV200")
+    assert shipment is not None and shipment.status == "reattempt_scheduled"
+    assert shipment.last_reconciled_at is not None
+
+    events = (
+        await db_session.execute(
+            select(TimelineEvent.event_type).where(TimelineEvent.awb == "DLV200")
+        )
+    ).scalars().all()
+    assert "tms_write_started" in events
+    assert "tms_write_reconciled" in events
+
+
+async def test_two_distinct_confirmed_actions_with_identical_payload_get_distinct_keys(
+    db_session: AsyncSession,
+):
+    await _seed_shipment(db_session, awb="DLV201", ndr_id="NDR201")
+    recorded_keys: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        recorded_keys.append(request.headers["Idempotency-Key"])
+        return httpx.Response(200, json={"ok": True})
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+
+    payload = {"date": "2026-12-22", "slot": "afternoon", "note": "confirmed"}
+    async with client:
+        r1 = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV201",
+            ndr_id="NDR201",
+            action="reattempt",
+            payload=payload,
+            api_key="tenant-key-1",
+        )
+        r2 = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV201",
+            ndr_id="NDR201",
+            action="reattempt",
+            payload=payload,
+            api_key="tenant-key-1",
+        )
+
+    assert r1 is not None and r2 is not None
+    assert r1.action_intent_id != r2.action_intent_id
+    assert r1.idempotency_key != r2.idempotency_key
+    assert recorded_keys == [r1.idempotency_key, r2.idempotency_key]
+
+
+async def test_unresolved_ambiguous_write_escalates_without_replacement_key(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLV202", ndr_id="NDR202")
+    seen_keys: list[str] = []
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen_keys.append(request.headers["Idempotency-Key"])
+            return httpx.Response(504, json={"error": "gateway_timeout"})
+        if request.method == "GET":
+            # Shipment still looks open — cannot confirm write landed
+            return httpx.Response(200, json={"awb": "DLV202", "status": "open", "timeline": []})
+        return httpx.Response(404)
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+        sleep_fn=fake_sleep,
+        max_retries=1,
+    )
+    async with client:
+        res = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV202",
+            ndr_id="NDR202",
+            action="reattempt",
+            payload={"date": "2026-12-22", "slot": "morning", "note": "confirmed"},
+            api_key="tenant-key-1",
+        )
+
+    assert res is not None
+    assert res.outcome == "escalated"
+    assert res.confirmed is False
+
+    # Only ONE pending_writes row (no replacement action created!)
+    rows = (await db_session.execute(select(PendingWrite))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].status == "escalated"
+    assert len(set(seen_keys)) == 1
+
+    # Manual ops retry reuses the EXACT SAME original idempotency key
+    def succeed_handler(request: httpx.Request) -> httpx.Response:
+        seen_keys.append(request.headers["Idempotency-Key"])
+        return httpx.Response(200, json={"ok": True})
+
+    retry_client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(succeed_handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    async with retry_client:
+        retried = await retry_pending_write(
+            db_session, retry_client, res.action_intent_id, api_key="tenant-key-1"
+        )
+    assert retried.outcome == "succeeded"
+    assert retried.idempotency_key == res.idempotency_key
+    assert len(set(seen_keys)) == 1
+
+
+async def test_atomic_conversation_state_guard_prevents_double_action_intent(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLV203", ndr_id="NDR203")
+    conv = Conversation(id="conv-1", awb="DLV203", state="confirming", language="en")
+    db_session.add(conv)
+    await db_session.commit()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    async with client:
+        first = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV203",
+            ndr_id="NDR203",
+            action="payment_mode",
+            payload={"mode": "prepaid"},
+            api_key="tenant-key-1",
+            conversation_id="conv-1",
+            expected_conversation_state="confirming",
+        )
+        second = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV203",
+            ndr_id="NDR203",
+            action="payment_mode",
+            payload={"mode": "prepaid"},
+            api_key="tenant-key-1",
+            conversation_id="conv-1",
+            expected_conversation_state="confirming",
+        )
+
+    assert first is not None and first.confirmed is True
+    assert second is None
+    rows = (await db_session.execute(select(PendingWrite))).scalars().all()
+    assert len(rows) == 1

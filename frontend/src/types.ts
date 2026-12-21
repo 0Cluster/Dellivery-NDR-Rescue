@@ -1,0 +1,171 @@
+export type LanguageCode = "en" | "hinglish" | "hi" | "ta";
+
+export type MessageSender = "agent" | "customer" | "ops" | "system";
+
+export interface ChatMessage {
+  id: number | string;
+  sender: MessageSender;
+  text: string;
+  created_at: string | null;
+}
+
+export interface OpsMessage extends ChatMessage {
+  masked_text: string | null;
+}
+
+export interface ChatState {
+  awb: string;
+  awb_last4: string;
+  brand: string;
+  reason_code: string;
+  cod_amount: number | null;
+  status: string;
+  opted_out: boolean;
+  conversation_id: string;
+  state: string;
+  language: LanguageCode | string;
+  human_takeover: boolean;
+  outcome: string | null;
+  messages: ChatMessage[];
+}
+
+export interface OpsMetrics {
+  total_shipments: number;
+  total_contacted: number;
+  resolved: number;
+  rescued: number;
+  rescued_pct: number;
+  escalated: number;
+  escalated_writes: number;
+  opted_out: number;
+  human_takeover_active: number;
+  median_time_to_resolve_minutes: number | null;
+  actual_pilot_llm_cost_inr: number;
+  actual_cost_per_rescued_inr: number | null;
+  cost_scope_note: string;
+}
+
+export interface ShipmentListItem {
+  awb: string;
+  ndr_id: string;
+  brand: string;
+  reason_code: string;
+  city: string | null;
+  cod_amount: number | null;
+  payment_mode: string | null;
+  attempt_no: number | null;
+  status: string;
+  opted_out: boolean;
+  language: string;
+  conversation_id: string | null;
+  conversation_state: string;
+  human_takeover: boolean;
+  outcome: string | null;
+  reminder_sent_at: string | null;
+  last_message: string | null;
+  last_message_sender: string | null;
+  updated_at: string | null;
+}
+
+export interface ShipmentListResponse {
+  items: ShipmentListItem[];
+  count: number;
+  facets: {
+    brands: string[];
+    reason_codes: string[];
+    languages: string[];
+  };
+  synced_at: string | null;
+}
+
+export interface ShipmentDetailAddress {
+  line1?: string | null;
+  landmark?: string | null;
+  city?: string | null;
+  pincode?: string | null;
+  state?: string | null;
+  [key: string]: unknown;
+}
+
+export interface TimelineEventItem {
+  id: number | string;
+  event_type: string;
+  actor: string;
+  metadata: Record<string, unknown> | null;
+  created_at: string | null;
+}
+
+export interface PendingWriteItem {
+  action_intent_id: string;
+  idempotency_key: string;
+  action: string;
+  status: string;
+  attempts: number;
+  last_http_status: number | null;
+  last_error: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ShipmentDetailResponse {
+  shipment: {
+    awb: string;
+    ndr_id: string;
+    brand: string;
+    reason_code: string;
+    courier_remark: string | null;
+    attempt_no: number | null;
+    attempted_at: string | null;
+    payment_mode: string | null;
+    cod_amount: number | null;
+    customer_name: string | null;
+    phone_ref: string | null;
+    preferred_language: string | null;
+    address: ShipmentDetailAddress | null;
+    items: Array<Record<string, unknown>> | null;
+    status: string;
+    opted_out: boolean;
+    last_reconciled_at: string | null;
+  };
+  conversation: {
+    id: string;
+    channel: string;
+    state: string;
+    language: string;
+    human_takeover: boolean;
+    outcome: string | null;
+    reminder_sent_at: string | null;
+    collected_summary: {
+      has_line1: boolean;
+      has_landmark: boolean;
+      pincode: string | null;
+      pending_action: string | null;
+    };
+    created_at: string | null;
+    updated_at: string | null;
+    resolved_at: string | null;
+  } | null;
+  messages: OpsMessage[];
+  timeline: TimelineEventItem[];
+  pending_writes: PendingWriteItem[];
+  synced_at: string | null;
+}
+
+export interface RetryWriteResponse {
+  action_intent_id: string;
+  idempotency_key: string;
+  outcome: string;
+  reconciled: boolean;
+  attempts: number;
+  error: string | null;
+}
+
+export interface ShipmentFilters {
+  reason_code?: string;
+  status?: string;
+  brand?: string;
+  language?: string;
+  escalated?: string; // "", "true", "false"
+  opted_out?: string; // "", "true", "false"
+  q?: string;
+}

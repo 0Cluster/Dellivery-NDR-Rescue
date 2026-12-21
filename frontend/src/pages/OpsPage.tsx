@@ -1,0 +1,461 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Ban,
+  PauseCircle,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+  OpsMetrics,
+  ShipmentDetailResponse,
+  ShipmentFilters,
+  ShipmentListItem,
+} from "../types";
+import {
+  formatCurrencyINR,
+  formatRelativeSeconds,
+  humanizeCode,
+} from "../utils/format";
+import {
+  LanguageBadge,
+  OutcomeTag,
+  StatusBadge,
+  TakeoverPill,
+} from "../components/Badges";
+import OpsDetailPane from "../components/OpsDetailPane";
+import OpsKpiBar from "../components/OpsKpiBar";
+
+const POLL_MS = 6000;
+const SCROLL_PAUSE_MS = 4000;
+
+export default function OpsPage() {
+  const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
+  const [items, setItems] = useState<ShipmentListItem[]>([]);
+  const [facets, setFacets] = useState<{
+    brands: string[];
+    reason_codes: string[];
+    languages: string[];
+  }>({
+    brands: [],
+    reason_codes: [],
+    languages: ["en", "hinglish", "hi", "ta"],
+  });
+
+  const [filters, setFilters] = useState<ShipmentFilters>({});
+  const [selectedAwb, setSelectedAwb] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ShipmentDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [syncing, setSyncing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [inputFocused, setInputFocused] = useState(false);
+  const [scrollPaused, setScrollPaused] = useState(false);
+  const scrollTimerRef = useRef<number | null>(null);
+  const filtersRef = useRef(filters);
+  const selectedAwbRef = useRef(selectedAwb);
+
+  filtersRef.current = filters;
+  selectedAwbRef.current = selectedAwb;
+
+  const isPaused = inputFocused || scrollPaused;
+
+  const markScrollActivity = useCallback(() => {
+    setScrollPaused(true);
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = window.setTimeout(() => {
+      setScrollPaused(false);
+    }, SCROLL_PAUSE_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshAll = useCallback(async (awbOverride?: string | null) => {
+    setSyncing(true);
+    try {
+      const [m, list] = await Promise.all([
+        api.getOpsMetrics(),
+        api.listOpsShipments(filtersRef.current),
+      ]);
+      setMetrics(m);
+      setItems(list.items);
+      if (list.facets) setFacets(list.facets);
+
+      const targetAwb = awbOverride !== undefined ? awbOverride : selectedAwbRef.current;
+      const effectiveAwb =
+        targetAwb ?? (list.items.length > 0 ? list.items[0].awb : null);
+      if (effectiveAwb && effectiveAwb !== selectedAwbRef.current) {
+        setSelectedAwb(effectiveAwb);
+      }
+      if (effectiveAwb) {
+        const d = await api.getOpsShipmentDetail(effectiveAwb);
+        if (
+          awbOverride !== undefined ||
+          selectedAwbRef.current === null ||
+          selectedAwbRef.current === effectiveAwb
+        ) {
+          setDetail(d);
+        }
+      } else {
+        setDetail(null);
+      }
+
+      setLastSyncedAt(new Date());
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Failed to sync ops data.");
+    } finally {
+      setSyncing(false);
+    }
+  }, []);
+
+  // Initial load & when filters change
+  useEffect(() => {
+    void refreshAll();
+  }, [filters, refreshAll]);
+
+  // 6-second auto-refresh (paused while typing or actively scrolling or tab hidden)
+  useEffect(() => {
+    const poll = window.setInterval(() => {
+      if (document.hidden || isPaused) return;
+      void refreshAll();
+    }, POLL_MS);
+    return () => window.clearInterval(poll);
+  }, [isPaused, refreshAll]);
+
+  // Tick relative "last synced" label every second
+  useEffect(() => {
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, []);
+
+  const selectShipment = async (awb: string) => {
+    setSelectedAwb(awb);
+    selectedAwbRef.current = awb;
+    setDetailLoading(true);
+    try {
+      const d = await api.getOpsShipmentDetail(awb);
+      if (selectedAwbRef.current === awb) {
+        setDetail(d);
+        setLoadError(null);
+      }
+    } catch (err) {
+      if (selectedAwbRef.current === awb) {
+        setLoadError(err instanceof Error ? err.message : "Failed to load shipment.");
+      }
+    } finally {
+      if (selectedAwbRef.current === awb) {
+        setDetailLoading(false);
+      }
+    }
+  };
+
+  const handleToggleTakeover = async (conversationId: string, enabled: boolean) => {
+    await api.setHumanTakeover(conversationId, enabled, "ops_agent");
+    await refreshAll(selectedAwbRef.current);
+  };
+
+  const handleSendOpsMessage = async (conversationId: string, text: string) => {
+    await api.sendOpsMessage(conversationId, text, "ops_agent");
+    await refreshAll(selectedAwbRef.current);
+  };
+
+  const handleResolve = async (conversationId: string, outcome: string) => {
+    await api.resolveConversation(conversationId, outcome, "ops_agent");
+    await refreshAll(selectedAwbRef.current);
+  };
+
+  const handleRetryWrite = async (actionIntentId: string) => {
+    await api.retryPendingWrite(actionIntentId);
+    await refreshAll(selectedAwbRef.current);
+  };
+
+  const hasActiveFilters = Object.values(filters).some(Boolean);
+
+  return (
+    <div className="flex h-full flex-col bg-slate-100">
+      {/* Top Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-wa-header text-sm font-bold text-white shadow-sm">
+            D
+          </div>
+          <div>
+            <h1 className="text-base font-bold leading-tight text-slate-900">
+              Dellivery NDR Rescue — Ops Console
+            </h1>
+            <p className="text-[11px] text-slate-500">
+              Gurugram NDR Desk • Live queue polling every 6s
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          {isPaused ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+              <PauseCircle className="h-3.5 w-3.5" />
+              Auto-sync paused ({inputFocused ? "typing" : "scrolling"})
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              Live • synced {formatRelativeSeconds(lastSyncedAt, nowMs)}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+        {loadError && (
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            {loadError}
+          </div>
+        )}
+
+        {/* KPI Bar */}
+        <OpsKpiBar metrics={metrics} />
+
+        {/* Filter Bar */}
+        <section className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
+          <div className="relative min-w-[180px] flex-1 sm:max-w-[240px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={filters.q ?? ""}
+              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setInputFocused(false)}
+              placeholder="Search AWB or NDR ID…"
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white"
+            />
+          </div>
+
+          <select
+            value={filters.reason_code ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, reason_code: e.target.value }))}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => setInputFocused(false)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+          >
+            <option value="">All Reasons</option>
+            {facets.reason_codes.map((r) => (
+              <option key={r} value={r}>
+                {humanizeCode(r)}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filters.brand ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, brand: e.target.value }))}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => setInputFocused(false)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+          >
+            <option value="">All Brands</option>
+            {facets.brands.map((b) => (
+              <option key={b} value={b}>
+                {b}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={filters.language ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, language: e.target.value }))}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => setInputFocused(false)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+          >
+            <option value="">All Languages</option>
+            <option value="en">English (EN)</option>
+            <option value="hinglish">Hinglish</option>
+            <option value="hi">Hindi (हिन्दी)</option>
+            <option value="ta">Tamil (தமிழ்)</option>
+          </select>
+
+          <select
+            value={filters.status ?? ""}
+            onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
+            onFocus={() => setInputFocused(true)}
+            onBlur={() => setInputFocused(false)}
+            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+          >
+            <option value="">All Statuses</option>
+            <option value="open">Open</option>
+            <option value="reattempt_scheduled">Re-attempt Scheduled</option>
+            <option value="address_updated">Address Updated</option>
+            <option value="prepaid">Prepaid</option>
+            <option value="rto_initiated">RTO Initiated</option>
+            <option value="opted_out">Opted Out</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() =>
+              setFilters((f) => ({
+                ...f,
+                escalated: f.escalated === "true" ? "" : "true",
+              }))
+            }
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              filters.escalated === "true"
+                ? "border-rose-300 bg-rose-50 text-rose-700"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            Escalated Only
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setFilters((f) => ({
+                ...f,
+                opted_out: f.opted_out === "true" ? "" : "true",
+              }))
+            }
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              filters.opted_out === "true"
+                ? "border-amber-300 bg-amber-50 text-amber-800"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            Opted Out
+          </button>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={() => setFilters({})}
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              Clear
+            </button>
+          )}
+        </section>
+
+        {/* Split-Pane Queue + Detail */}
+        <section className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* Queue */}
+          <div className="flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-4 lg:min-h-0">
+            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
+              <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                NDR Queue
+              </span>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                {items.length}
+              </span>
+            </div>
+
+            <div
+              onScroll={markScrollActivity}
+              className="thin-scroll flex-1 divide-y divide-slate-100 overflow-y-auto"
+            >
+              {items.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No shipments match the current filters.
+                </div>
+              ) : (
+                items.map((item) => {
+                  const active = item.awb === selectedAwb;
+                  return (
+                    <button
+                      key={item.awb}
+                      type="button"
+                      onClick={() => void selectShipment(item.awb)}
+                      className={`w-full px-3.5 py-3 text-left transition ${
+                        active
+                          ? "border-l-4 border-l-wa-header bg-teal-50/50"
+                          : "border-l-4 border-l-transparent hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-mono text-xs font-bold text-slate-900">
+                            {item.awb}
+                          </span>
+                          <LanguageBadge lang={item.language} />
+                          {item.human_takeover && <TakeoverPill compact />}
+                        </div>
+                        <StatusBadge value={item.conversation_state} />
+                      </div>
+
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                        <span className="truncate font-medium">
+                          {item.brand}
+                          {item.city ? ` • ${item.city}` : ""}
+                        </span>
+                        <span className="shrink-0 font-mono text-slate-500">
+                          {formatCurrencyINR(item.cod_amount)}
+                        </span>
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] text-slate-500">
+                          {humanizeCode(item.reason_code)}
+                        </span>
+                        {item.outcome && <OutcomeTag outcome={item.outcome} />}
+                        {item.opted_out && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1 py-0.5 text-[10px] font-medium text-amber-800">
+                            <Ban className="h-2.5 w-2.5" />
+                            STOP
+                          </span>
+                        )}
+                      </div>
+
+                      {item.last_message && (
+                        <p className="mt-1.5 truncate text-[11px] text-slate-400">
+                          {item.last_message_sender === "ops" ? "Ops: " : ""}
+                          {item.last_message}
+                        </p>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Detail Pane */}
+          <div className="min-h-0 lg:col-span-8">
+            <OpsDetailPane
+              detail={detail}
+              loading={detailLoading}
+              onToggleTakeover={handleToggleTakeover}
+              onSendOpsMessage={handleSendOpsMessage}
+              onResolve={handleResolve}
+              onRetryWrite={handleRetryWrite}
+              onInputFocusChange={setInputFocused}
+              onScrollActivity={markScrollActivity}
+            />
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
