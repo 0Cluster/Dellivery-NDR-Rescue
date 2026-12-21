@@ -10,10 +10,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.brand_configs import (
+    SUPPORTED_LANGUAGES,
+    TMS_ACTIONS,
+    normalize_action_list,
+    normalize_language_list,
+    seed_brand_configs,
+)
 from app.config import get_settings
 from app.db import get_db_session
 from app.ingestion import is_customer_opted_out
 from app.models import (
+    BrandConfig,
     Conversation,
     Message,
     PendingWrite,
@@ -48,6 +56,13 @@ class ResolveRequest(BaseModel):
     actor: str = Field(default="ops_agent", min_length=1, max_length=64)
 
 
+class BrandConfigUpdateRequest(BaseModel):
+    tone: str = Field(..., min_length=1, max_length=64)
+    allowed_actions: list[str] = Field(default_factory=list)
+    languages: list[str] = Field(..., min_length=1)
+    escalation_note: str | None = Field(default=None, max_length=1000)
+
+
 def get_ops_tms_client() -> TMSClient:
     return TMSClient()
 
@@ -68,6 +83,90 @@ def _phone_hint(phone_hmac: str | None) -> str | None:
     if not phone_hmac:
         return None
     return f"id:{phone_hmac[:8]}"
+
+
+def _serialize_brand_config(row: BrandConfig) -> dict[str, Any]:
+    return {
+        "brand": row.brand,
+        "tone": row.tone,
+        "allowed_actions": list(row.allowed_actions_json or []),
+        "languages": list(row.languages_json or []),
+        "escalation_note": row.escalation_note,
+        "updated_at": _iso(row.updated_at),
+    }
+
+
+@router.get("/brand-configs")
+async def list_brand_configs(
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    rows = (
+        await session.execute(select(BrandConfig).order_by(BrandConfig.brand))
+    ).scalars().all()
+    if not rows:
+        await seed_brand_configs(session)
+        rows = (
+            await session.execute(select(BrandConfig).order_by(BrandConfig.brand))
+        ).scalars().all()
+    return {
+        "items": [_serialize_brand_config(r) for r in rows],
+        "count": len(rows),
+        "actions": list(TMS_ACTIONS),
+        "languages": list(SUPPORTED_LANGUAGES),
+    }
+
+
+@router.get("/brand-configs/{brand}")
+async def get_brand_config_detail(
+    brand: str, session: AsyncSession = Depends(get_db_session)
+) -> dict[str, Any]:
+    row = (
+        await session.execute(
+            select(BrandConfig).where(func.lower(BrandConfig.brand) == brand.strip().lower())
+        )
+    ).scalars().first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Brand config not found: {brand}")
+    return _serialize_brand_config(row)
+
+
+@router.put("/brand-configs/{brand}")
+async def update_brand_config(
+    brand: str,
+    body: BrandConfigUpdateRequest,
+    session: AsyncSession = Depends(get_db_session),
+) -> dict[str, Any]:
+    brand_name = brand.strip()
+    if not brand_name:
+        raise HTTPException(status_code=422, detail="Brand name is required.")
+    tone = body.tone.strip()
+    if not tone:
+        raise HTTPException(status_code=422, detail="Tone is required.")
+    try:
+        allowed_actions = normalize_action_list(body.allowed_actions, strict=True)
+        languages = normalize_language_list(body.languages, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not languages:
+        raise HTTPException(status_code=422, detail="At least one supported language is required.")
+
+    row = (
+        await session.execute(
+            select(BrandConfig).where(func.lower(BrandConfig.brand) == brand_name.lower())
+        )
+    ).scalars().first()
+    if row is None:
+        row = BrandConfig(brand=brand_name)
+        session.add(row)
+    row.tone = tone
+    row.allowed_actions_json = allowed_actions
+    row.languages_json = languages
+    note = (body.escalation_note or "").strip()
+    row.escalation_note = note or None
+    row.updated_at = utcnow()
+    await session.commit()
+    await session.refresh(row)
+    return _serialize_brand_config(row)
 
 
 @router.get("/metrics")

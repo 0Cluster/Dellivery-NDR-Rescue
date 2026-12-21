@@ -9,6 +9,11 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
+from app.brand_configs import (
+    BrandConfigSnapshot,
+    get_brand_config,
+    normalize_action_name,
+)
 from app.date_utils import extract_local_day_and_slot, resolve_reattempt_date, valid_reattempt_dates
 from app.extractors import (
     detect_language,
@@ -184,7 +189,13 @@ async def start_conversation(
 
     Suppresses outreach immediately if the customer is permanently opted out.
     """
-    lang = normalize_lang(initial_language or _initial_language(shipment.preferred_language))
+    brand_cfg = await get_brand_config(session, shipment.brand)
+    requested_lang = (initial_language or shipment.preferred_language or "").strip().lower()
+    if requested_lang in ("en", "hinglish", "hi", "ta"):
+        lang = normalize_lang(requested_lang)
+    else:
+        # Brand languages guide the opener fallback when the TMS has no usable preference.
+        lang = normalize_lang(brand_cfg.languages[0] if brand_cfg.languages else "en")
     phone_hmac = shipment.phone_hmac
     opted_out = shipment.opted_out or await is_customer_opted_out(session, phone_hmac)
 
@@ -585,9 +596,12 @@ async def handle_customer_message(
     )
     local_intent = detect_local_intent(raw_text)
 
+    brand_cfg = await get_brand_config(session, shipment.brand)
+
     masked_context = {
         "reason_code": shipment.reason_code,
         "brand": shipment.brand,
+        "brand_config": brand_cfg.to_prompt_context(),
         "state": conversation.state,
         "language_hint": lang,
         "city": (shipment.address_json or {}).get("city"),
@@ -703,6 +717,16 @@ async def handle_customer_message(
         )
 
     if intent == "prepaid":
+        if not brand_cfg.allows_action("payment_mode"):
+            return await _block_action_for_brand(
+                session,
+                conversation,
+                shipment,
+                action="payment_mode",
+                lang=lang,
+                brand_cfg=brand_cfg,
+                collected=collected,
+            )
         collected["pending_action"] = {"action": "payment_mode", "payload": {"mode": "prepaid"}}
         collected.pop("expected_field", None)
         conversation.state = "confirming"
@@ -719,6 +743,16 @@ async def handle_customer_message(
         )
 
     if intent == "rto":
+        if not brand_cfg.allows_action("rto"):
+            return await _block_action_for_brand(
+                session,
+                conversation,
+                shipment,
+                action="rto",
+                lang=lang,
+                brand_cfg=brand_cfg,
+                collected=collected,
+            )
         collected["pending_action"] = {
             "action": "rto",
             "payload": {"reason": "customer_refused_or_not_ordered"},
@@ -793,6 +827,54 @@ def _resolve_intent(
     return "clarify"
 
 
+async def _block_action_for_brand(
+    session: AsyncSession,
+    conversation: Conversation,
+    shipment: Shipment,
+    *,
+    action: str,
+    lang: str,
+    brand_cfg: BrandConfigSnapshot,
+    collected: dict[str, Any] | None = None,
+) -> TurnResult:
+    """Cleanly refuse an action disabled by brand policy; never executes a TMS write."""
+    canonical = normalize_action_name(action)
+    state = dict(collected if collected is not None else (conversation.collected_json or {}))
+    state.pop("pending_action", None)
+    state.pop("expected_field", None)
+    state.pop("pending_date", None)
+    conversation.state = "open"
+    conversation.collected_json = state
+    flag_modified(conversation, "collected_json")
+
+    await _add_timeline(
+        session,
+        shipment.awb,
+        "action_blocked_by_brand_config",
+        "validator",
+        {
+            "conversation_id": conversation.id,
+            "action": canonical,
+            "brand": shipment.brand,
+            "brand_tone": brand_cfg.tone,
+            "escalation_note": brand_cfg.escalation_note,
+        },
+    )
+    sent = await _emit_agent_message(
+        session,
+        conversation,
+        shipment,
+        render_msg(lang, "brand_action_disallowed", brand=shipment.brand),
+        lang=lang,
+    )
+    await session.commit()
+    return TurnResult(
+        conversation_id=conversation.id,
+        messages=[{"text": sent}] if sent else [],
+        state="open",
+    )
+
+
 async def _handle_address_update_turn(
     session: AsyncSession,
     conversation: Conversation,
@@ -849,6 +931,18 @@ async def _handle_address_update_turn(
             conversation_id=conversation.id,
             messages=[{"text": sent}] if sent else [],
             state="collecting_address",
+        )
+
+    addr_cfg = await get_brand_config(session, shipment.brand)
+    if not addr_cfg.allows_action("address"):
+        return await _block_action_for_brand(
+            session,
+            conversation,
+            shipment,
+            action="address",
+            lang=lang,
+            brand_cfg=addr_cfg,
+            collected=collected,
         )
 
     city = str((shipment.address_json or {}).get("city") or "")
@@ -942,6 +1036,18 @@ async def _handle_reattempt_turn(
             state=conversation.state,
         )
 
+    reattempt_cfg = await get_brand_config(session, shipment.brand)
+    if not reattempt_cfg.allows_action("reattempt"):
+        return await _block_action_for_brand(
+            session,
+            conversation,
+            shipment,
+            action="reattempt",
+            lang=lang,
+            brand_cfg=reattempt_cfg,
+            collected=collected,
+        )
+
     collected["pending_action"] = {
         "action": "reattempt",
         "payload": {
@@ -1006,6 +1112,20 @@ async def _handle_confirmation(
             messages=[],
             state=conversation.state,
             suppressed=True,
+        )
+
+    # Defense-in-depth: re-check brand policy at execution boundary in case config
+    # changed between confirmation prompt and customer confirmation.
+    confirm_cfg = await get_brand_config(session, shipment.brand)
+    if not confirm_cfg.allows_action(action):
+        return await _block_action_for_brand(
+            session,
+            conversation,
+            shipment,
+            action=action,
+            lang=lang,
+            brand_cfg=confirm_cfg,
+            collected=collected,
         )
 
     write_result = await execute_confirmed_action(

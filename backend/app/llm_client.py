@@ -81,6 +81,39 @@ def compute_gemini_cost_inr(
     return round(usd * usd_to_inr, 6)
 
 
+def _build_system_prompt(masked_context: dict[str, Any]) -> str:
+    """Append non-PII brand tone/language/action guidance to the base system prompt."""
+    parts = [_SYSTEM_PROMPT]
+    brand_cfg = masked_context.get("brand_config")
+    if isinstance(brand_cfg, dict):
+        tone = str(brand_cfg.get("tone") or "").strip()
+        if tone:
+            parts.append(f"Brand tone: {tone}.")
+        languages = [
+            str(lang).strip()
+            for lang in (brand_cfg.get("languages") or [])
+            if str(lang).strip()
+        ]
+        if languages:
+            parts.append(
+                "Preferred brand languages: "
+                + ", ".join(languages)
+                + ". Still mirror the customer's actual message language."
+            )
+        allowed = [
+            str(action).strip()
+            for action in (brand_cfg.get("allowed_actions") or [])
+            if str(action).strip()
+        ]
+        if allowed:
+            parts.append(
+                "Brand-allowed actions: "
+                + ", ".join(allowed)
+                + ". Deterministic validators enforce these; classify the customer's intent faithfully."
+            )
+    return " ".join(parts)
+
+
 class GeminiClient:
     """Thin async REST client for Gemini 2.5 Flash structured JSON on MASKED context only."""
 
@@ -114,7 +147,7 @@ class GeminiClient:
             f"{self.model}:generateContent"
         )
         body = {
-            "systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+            "systemInstruction": {"parts": [{"text": _build_system_prompt(masked_context)}]},
             "contents": [
                 {
                     "role": "user",

@@ -168,6 +168,29 @@ export interface RetryWriteResponse {
   error: string | null;
 }
 
+export interface BrandConfigItem {
+  brand: string;
+  tone: string;
+  allowed_actions: string[];
+  languages: string[];
+  escalation_note: string | null;
+  updated_at: string | null;
+}
+
+export interface BrandConfigListResponse {
+  items: BrandConfigItem[];
+  count: number;
+  actions: string[];
+  languages: string[];
+}
+
+export interface BrandConfigUpdatePayload {
+  tone: string;
+  allowed_actions: string[];
+  languages: string[];
+  escalation_note: string | null;
+}
+
 export interface ShipmentFilters {
   reason_code?: string;
   status?: string;

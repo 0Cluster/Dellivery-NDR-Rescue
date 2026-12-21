@@ -420,10 +420,10 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 - [x] Tune extraction/prompts/validators for failures and re-verify Track A smoke tests.
 
 ### G2: Per-Brand Configuration (Only After Core Release Gate)
-- [ ] Seed `brand_configs` for all 10 brands (`tone`, `allowed_actions`, `languages`, `escalation_note`).
+- [x] Seed `brand_configs` for all 10 brands (`tone`, `allowed_actions`, `languages`, `escalation_note`).
   - Example: `Snitch` = casual friendly Hinglish/EN; `Mamaearth` = warm empathetic; one brand with `prepaid` disabled to prove enforcement.
-- [ ] Inject active brand config into both LLM prompt (tone/languages) and deterministic action validator (block disallowed actions cleanly).
-- [ ] Add simple Brand Config viewer/editor tab inside `/ops`.
+- [x] Inject active brand config into both LLM prompt (tone/languages) and deterministic action validator (block disallowed actions cleanly).
+- [x] Add simple Brand Config viewer/editor tab inside `/ops`.
 
 ---
 

@@ -1,4 +1,7 @@
 import type {
+  BrandConfigItem,
+  BrandConfigListResponse,
+  BrandConfigUpdatePayload,
   ChatState,
   OpsMetrics,
   OpsMessage,
@@ -110,6 +113,23 @@ export const api = {
     return request(`/api/ops/writes/${encodeURIComponent(actionIntentId)}/retry`, {
       method: "POST",
     });
+  },
+
+  listBrandConfigs(): Promise<BrandConfigListResponse> {
+    return request<BrandConfigListResponse>("/api/ops/brand-configs");
+  },
+
+  updateBrandConfig(
+    brand: string,
+    payload: BrandConfigUpdatePayload,
+  ): Promise<BrandConfigItem> {
+    return request<BrandConfigItem>(
+      `/api/ops/brand-configs/${encodeURIComponent(brand)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      },
+    );
   },
 
   getChatState(awb: string): Promise<ChatState> {

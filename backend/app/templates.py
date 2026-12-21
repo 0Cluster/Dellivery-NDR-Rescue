@@ -128,6 +128,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invalid_date_range": "Re-attempts can only be scheduled from today to 3 days ahead (no Sundays). Please pick from: {options}, and a slot (morning, afternoon, or evening).",
         "reminder": "Quick reminder about your {brand} order ({awb_last4}). Please reply with your preferred delivery option so we can save your delivery before it returns.",
         "change_ok": "No problem! What would you like to change for your delivery?",
+        "brand_action_disallowed": "Sorry, {brand} has this option disabled for this order. I can still help with a new delivery slot, an address update, or a return (RTO). Which would you prefer?",
     },
     "hinglish": {
         "ask_line1": "Kripya apna house/flat number aur street address alag se bhejein taaki hum sahi update kar sakein.",
@@ -153,6 +154,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invalid_date_range": "Re-attempt sirf aaj se 3 din tak (Sunday chhodkar) schedule ho sakta hai. Kripya chunein: {options}, aur slot.",
         "reminder": "Chhota reminder: aapke {brand} order ({awb_last4}) ke liye please apni delivery preference batayein taaki order return na ho.",
         "change_ok": "Koi baat nahi! Aap delivery mein kya badalna chahte hain?",
+        "brand_action_disallowed": "Maaf kijiye, {brand} ke is order ke liye yeh option available nahi hai. Main naya delivery slot, address update, ya return (RTO) mein madad kar sakta hoon. Aap kya chahenge?",
     },
     "hi": {
         "ask_line1": "कृपया अपना मकान/फ्लैट नंबर और पूरा पता अलग से भेजें ताकि हम सही अपडेट कर सकें।",
@@ -178,6 +180,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invalid_date_range": "डिलीवरी आज से 3 दिन तक (रविवार छोड़कर) ही तय की जा सकती है। कृपया चुनें: {options}, और समय।",
         "reminder": "आपके {brand} ऑर्डर ({awb_last4}) के लिए याद दिलाना चाहते हैं। कृपया अपना पसंदीदा डिलीवरी विकल्प बताएं।",
         "change_ok": "कोई बात नहीं! आप डिलीवरी में क्या बदलना चाहते हैं?",
+        "brand_action_disallowed": "क्षमा करें, {brand} के इस ऑर्डर के लिए यह विकल्प उपलब्ध नहीं है। मैं नया डिलीवरी स्लॉट, पता अपडेट, या ऑर्डर वापसी (RTO) में मदद कर सकता हूँ। आप क्या चुनेंगे?",
     },
     "ta": {
         "ask_line1": "துல்லியமாக புதுப்பிக்க உங்கள் வீட்டு/ஃப்ளாட் எண் மற்றும் தெரு முகவரியை தனியாக அனுப்பவும்.",
@@ -203,6 +206,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "invalid_date_range": "இன்று முதல் 3 நாட்களுக்குள் (ஞாயிறு தவிர) மட்டுமே பதிவு செய்ய முடியும். தேர்ந்தெடுக்கவும்: {options}, மற்றும் நேரம்.",
         "reminder": "உங்கள் {brand} ஆர்டர் ({awb_last4}) குறித்த நினைவூட்டல். ஆர்டர் திரும்பிச் செல்வதைத் தவிர்க்க உங்கள் விருப்பத்தைத் தெரிவிக்கவும்.",
         "change_ok": "பரவாயில்லை! உங்கள் டெலிவரியில் என்ன மாற்ற விரும்புகிறீர்கள்?",
+        "brand_action_disallowed": "மன்னிக்கவும், {brand} ஆர்டருக்கு இந்த விருப்பம் இப்போது கிடைக்கவில்லை. புதிய டெலிவரி நேரம், முகவரி புதுப்பிப்பு அல்லது திருப்பி அனுப்புதல் (RTO) உதவ முடியும். எதை விரும்புகிறீர்கள்?",
     },
 }
 

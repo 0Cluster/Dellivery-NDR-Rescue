@@ -143,6 +143,16 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 
 ---
 
+## Track B G2 — Per-Brand Configuration
+
+- `brand_configs` rows are seeded idempotently on startup for all 10 pilot brands (`Bewakoof`, `boAt`, `Bombay Shaving Co`, `Lenskart Lite`, `Mamaearth`, `Plum`, `Snitch`, `Sugar Cosmetics`, `The Souled Store`, `Wakefit`).
+- Profiles set `tone` (e.g. `Snitch` = `casual_friendly` with `en`/`hinglish` emphasis, `Mamaearth` = `warm_empathetic`), configured `languages`, `allowed_actions`, and `escalation_note`. **Wakefit** intentionally has prepaid (`payment_mode`) disabled to prove enforcement; STOP (`opt_out`) is always allowed regardless of config.
+- Brand config is injected as non-PII metadata into the masked LLM context and Gemini system prompt, and enforced deterministically before staging `pending_action` **and** re-checked at confirmation time before any TMS write. Blocked actions produce a polite reply in all 4 languages, a timeline event `action_blocked_by_brand_config`, and zero TMS calls.
+- Ops API: `GET /api/ops/brand-configs`, `GET /api/ops/brand-configs/{brand}`, `PUT /api/ops/brand-configs/{brand}` (validates tone/actions/languages). `/ops` has a **Brand Config** tab to view/edit configs.
+- Note: `languages` guides opener fallback and LLM tone; explicit customer language still wins for replies to preserve mandatory 4-language support.
+
+---
+
 ## Deployment
 
 ### Backend + PostgreSQL (Railway)

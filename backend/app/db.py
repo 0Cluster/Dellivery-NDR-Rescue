@@ -77,7 +77,11 @@ async def get_db_session() -> AsyncIterator[AsyncSession]:
 async def init_db(engine: AsyncEngine | None = None) -> None:
     """Create all tables (convenience for local dev/tests; prod uses Alembic)."""
     from app import models  # noqa: F401
+    from app.brand_configs import seed_brand_configs
 
     target = engine or get_engine()
     async with target.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    session_factory = build_sessionmaker(target)
+    async with session_factory() as session:
+        await seed_brand_configs(session)
