@@ -103,8 +103,32 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         (await session.execute(select(func.coalesce(func.sum(UsageLog.cost_inr), 0.0)))).scalar()
         or 0.0
     )
+    settings = get_settings()
+    actual_infra_cost_inr = max(0.0, float(settings.pilot_monthly_infra_inr))
+    actual_total_cost_inr = actual_llm_cost_inr + actual_infra_cost_inr
     actual_cost_per_rescued = (
+        round(actual_total_cost_inr / rescued_count, 4) if rescued_count else None
+    )
+    actual_llm_cost_per_rescued = (
         round(actual_llm_cost_inr / rescued_count, 4) if rescued_count else None
+    )
+    wa_low = max(0.0, float(settings.whatsapp_session_cost_inr_low))
+    wa_high = max(wa_low, float(settings.whatsapp_session_cost_inr_high))
+    ceiling_inr = float(settings.rescue_cost_ceiling_inr)
+    projected_low = (
+        round((actual_total_cost_inr + total_contacted * wa_low) / rescued_count, 4)
+        if rescued_count
+        else None
+    )
+    projected_high = (
+        round((actual_total_cost_inr + total_contacted * wa_high) / rescued_count, 4)
+        if rescued_count
+        else None
+    )
+    projected_within_ceiling = (
+        bool(projected_high is not None and projected_high <= ceiling_inr)
+        if rescued_count
+        else None
     )
 
     pending_escalated = int(
@@ -129,10 +153,23 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         "opted_out": opted_out_shipments,
         "human_takeover_active": len(takeover_convs),
         "median_time_to_resolve_minutes": median_ttr,
-        # Honest pilot cost reporting: actual LLM spend on web-chat pilot only.
+        # Honest pilot cost reporting (Track B G1): actual web-chat pilot spend is
+        # always separated from the hypothetical WhatsApp Business API projection.
         "actual_pilot_llm_cost_inr": round(actual_llm_cost_inr, 4),
+        "actual_pilot_infra_cost_inr": round(actual_infra_cost_inr, 4),
+        "actual_pilot_total_cost_inr": round(actual_total_cost_inr, 4),
+        "actual_llm_cost_per_rescued_inr": actual_llm_cost_per_rescued,
         "actual_cost_per_rescued_inr": actual_cost_per_rescued,
-        "cost_scope_note": "Actual pilot web-chat LLM spend only (excludes hypothetical WhatsApp Business API charges).",
+        "whatsapp_session_cost_range_inr": [wa_low, wa_high],
+        "projected_whatsapp_cost_per_rescued_inr_low": projected_low,
+        "projected_whatsapp_cost_per_rescued_inr_high": projected_high,
+        "rescue_cost_ceiling_inr": ceiling_inr,
+        "projected_whatsapp_within_ceiling": projected_within_ceiling,
+        "cost_scope_note": (
+            "Actual pilot = web-chat LLM usage_logs + configured monthly infra amortized "
+            "across rescued shipments. Projected WhatsApp = hypothetical Business API "
+            "session fee range added separately; never mixed into actual pilot spend."
+        ),
     }
 
 

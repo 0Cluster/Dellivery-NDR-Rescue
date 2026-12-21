@@ -68,25 +68,45 @@ export default function OpsKpiBar({ metrics }: { metrics: OpsMetrics | null }) {
       accent: "text-indigo-600 bg-indigo-50",
     },
     {
-      label: "Actual Pilot LLM",
+      label: "Actual Pilot ₹",
       value:
         m && m.actual_cost_per_rescued_inr !== null
           ? `${formatCurrencyINR(m.actual_cost_per_rescued_inr, 3)}`
           : m
-          ? formatCurrencyINR(m.actual_pilot_llm_cost_inr, 3)
+          ? formatCurrencyINR(m.actual_pilot_total_cost_inr, 3)
           : "—",
-      sub:
-        m && m.actual_cost_per_rescued_inr !== null
-          ? `per rescued • total ${formatCurrencyINR(m.actual_pilot_llm_cost_inr, 2)}`
-          : "web-chat LLM spend only",
+      sub: m
+        ? `per rescued • LLM ${formatCurrencyINR(m.actual_pilot_llm_cost_inr, 2)} + infra ${formatCurrencyINR(m.actual_pilot_infra_cost_inr, 2)}`
+        : "web-chat pilot spend only",
       tooltip: m?.cost_scope_note,
       icon: IndianRupee,
       accent: "text-teal-700 bg-teal-50",
     },
+    {
+      label: "Projected WA ₹",
+      value:
+        m &&
+        m.projected_whatsapp_cost_per_rescued_inr_low !== null &&
+        m.projected_whatsapp_cost_per_rescued_inr_high !== null
+          ? m.projected_whatsapp_cost_per_rescued_inr_low ===
+            m.projected_whatsapp_cost_per_rescued_inr_high
+            ? formatCurrencyINR(m.projected_whatsapp_cost_per_rescued_inr_low, 2)
+            : `${formatCurrencyINR(m.projected_whatsapp_cost_per_rescued_inr_low, 2)}–${formatCurrencyINR(m.projected_whatsapp_cost_per_rescued_inr_high, 2)}`
+          : "—",
+      sub: m
+        ? `Hypothetical WA • vs ₹${m.rescue_cost_ceiling_inr.toFixed(0)} ceiling`
+        : "hypothetical projection",
+      tooltip: m?.cost_scope_note,
+      icon: MessageSquare,
+      accent:
+        m && m.projected_whatsapp_within_ceiling === false
+          ? "text-rose-700 bg-rose-50"
+          : "text-violet-700 bg-violet-50",
+    },
   ];
 
   return (
-    <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+    <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">
       {cards.map((c) => {
         const Icon = c.icon;
         return (

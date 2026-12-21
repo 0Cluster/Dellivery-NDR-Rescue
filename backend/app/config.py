@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     enable_eval_hooks: bool = True
     enable_background_loops: bool = False
 
+    # Honest cost reporting (Track B G1): actual pilot vs hypothetical WhatsApp projection
+    pilot_monthly_infra_inr: float = Field(default=0.0, ge=0.0)
+    whatsapp_session_cost_inr_low: float = Field(default=0.35, ge=0.0)
+    whatsapp_session_cost_inr_high: float = Field(default=0.88, ge=0.0)
+    rescue_cost_ceiling_inr: float = Field(default=10.0, gt=0.0)
+
     # Data & Track C feature flags (off by default)
     data_dir: str = "./1797841775583-dellivery_pack_v1.1"
     enable_pincode_serviceability: bool = False

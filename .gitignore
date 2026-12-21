@@ -23,6 +23,9 @@ frontend/dist/
 *.sqlite
 *.sqlite3
 
+# Generated eval reports (re-run the harness to regenerate; README carries the summary)
+eval/results/
+
 # Logs & coverage
 *.log
 htmlcov/

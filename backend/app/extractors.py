@@ -11,7 +11,7 @@ _HINGLISH_MARKERS_RE = re.compile(
     r"\b(?:hai|hain|nahi|nahin|haan|han|bhai|bhaiya|kal|parso|aaj|subah|dopahar|shaam|sham|"
     r"ghar|mera|meri|mere|karo|karna|kardo|bhej|bhejo|bhejna|chahiye|sahi|galat|paas|"
     r"theek|thik|abhi|mat|kya|kyun|toh|mein|pe|ko|ka|ki|ke|hun|hoon|tha|thi|aao|jao|"
-    r"band|le\s+lunga|dunga|batao|jeeta|accha|achha|bejaar|bekaar|bekar|pagal|dimaag|wapas|cancel\s+karo)\b",
+    r"band|le\s+lunga|lunga|dunga|dena|dega|milega|hoga|pehle|phir|jaldi|batao|jeeta|accha|achha|bejaar|bekaar|bekar|pagal|dimaag|wapas|cancel\s+karo)\b",
     re.IGNORECASE,
 )
 
@@ -81,11 +81,11 @@ _LANDMARK_PATTERNS: tuple[re.Pattern[str], ...] = (
     # "SBI ATM ke paas" / "SBI ATM के पास" / "Government school அருகில்"
     # Note: avoid \b after Indic combining marks (e.g. Tamil virama ்).
     re.compile(
-        r"(?:,\s*|\s+)([^,।.!]+?)\s+(?:ke\s+paas|ke\s+pas|के\s*पास|அருகில்)(?=$|\s|[,।.!])",
+        r"(?:^|,\s*|\s+)([^,।.!]+?)\s+(?:ke\s+paas|ke\s+pas|के\s*पास|அருகில்)(?=$|\s|[,।.!])",
         re.IGNORECASE,
     ),
     # "landmark: SBI ATM" or "near SBI ATM" or "opp/opposite SBI ATM"
-    re.compile(r"(?:,\s*|\s+)(?:landmark|near|opp(?:osite)?|behind|beside)\s*[:\-]?\s*([^,।.!]+)", re.IGNORECASE),
+    re.compile(r"(?:^|,\s*|\s+)(?:landmark|near|opp(?:osite)?|behind|beside)\s*[:\-]?\s*([^,।.!]+)", re.IGNORECASE),
 )
 
 _HOUSE_OR_STREET_HINT_RE = re.compile(

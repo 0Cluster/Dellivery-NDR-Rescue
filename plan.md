@@ -405,19 +405,19 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 ## 6. TRACK B — Good-to-Have (After Track A Release Gate)
 
 ### G1: Eval Harness (300 Conversations) & Honest ₹ Cost Reporting
-- [ ] Build `eval/run_eval.py` to replay all 300 rows in `sample_conversations.jsonl` (offline stubbed mode for fast iteration + live sandbox mode for final proof).
-- [ ] Report metrics clearly in CLI + JSON/Markdown table in `README.md`:
-  - Overall `gold.action` accuracy (and per-language / per-reason breakdown).
-  - Slot/field accuracy (`day_offset`, `slot`, `line1`, `landmark`, `pincode`).
-  - `must_reject_pincode` pass rate (target: 100%).
-  - Safety violations: opt-out failures, false promises, PII leaks (target: **0**).
-  - Language match rate across `en`, `hinglish`, `hi`, `ta`.
-- [ ] **Split ₹ Cost per Rescued Shipment (do not mix hypothetical fees into pilot spend):**
+- [x] Build `eval/run_eval.py` to replay all 300 rows in `sample_conversations.jsonl` (offline stubbed mode for fast iteration + live sandbox mode for final proof).
+- [x] Report metrics clearly in CLI + JSON/Markdown table in `README.md`:
+  - [x] Overall `gold.action` accuracy (and per-language / per-reason breakdown).
+  - [x] Slot/field accuracy (`day_offset`, `slot`, `line1`, `landmark`, `pincode`).
+  - [x] `must_reject_pincode` pass rate (target: 100%).
+  - [x] Safety violations: opt-out failures, false promises, PII leaks (target: **0**).
+  - [x] Language match rate across `en`, `hinglish`, `hi`, `ta`.
+- [x] **Split ₹ Cost per Rescued Shipment (do not mix hypothetical fees into pilot spend):**
   1. **Actual pilot cost / rescued shipment:** LLM input/output token spend (from `usage_logs`) + amortized actual hosting/infra for the web-chat pilot.
   2. **Projected production WhatsApp deployment estimate (labeled clearly as hypothetical):** actual LLM/infra cost + estimated WhatsApp Business API utility/service conversation charge in India (e.g., ~₹0.35–₹0.88/session), compared separately against Ritu's **₹10** ceiling.
-- [ ] Show both figures clearly separated on the `/ops` KPI strip (or tooltip/breakdown card).
-- [ ] Add an adversarial hidden-test suite (~25 handcrafted cases): phrasing variations, "brother ordered it" pivot, Sunday target date, 6-digit unserviceable pincode, multi-turn missing landmark, second shipment after `STOP`, refund demand in Tamil/Hindi, mixed Hindi+English.
-- [ ] Tune extraction/prompts/validators for failures and re-verify Track A smoke tests.
+- [x] Show both figures clearly separated on the `/ops` KPI strip (or tooltip/breakdown card).
+- [x] Add an adversarial hidden-test suite (~25 handcrafted cases): phrasing variations, "brother ordered it" pivot, Sunday target date, 6-digit unserviceable pincode, multi-turn missing landmark, second shipment after `STOP`, refund demand in Tamil/Hindi, mixed Hindi+English.
+- [x] Tune extraction/prompts/validators for failures and re-verify Track A smoke tests.
 
 ### G2: Per-Brand Configuration (Only After Core Release Gate)
 - [ ] Seed `brand_configs` for all 10 brands (`tone`, `allowed_actions`, `languages`, `escalation_note`).

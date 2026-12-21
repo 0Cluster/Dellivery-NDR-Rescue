@@ -41,7 +41,15 @@ export interface OpsMetrics {
   human_takeover_active: number;
   median_time_to_resolve_minutes: number | null;
   actual_pilot_llm_cost_inr: number;
+  actual_pilot_infra_cost_inr: number;
+  actual_pilot_total_cost_inr: number;
+  actual_llm_cost_per_rescued_inr: number | null;
   actual_cost_per_rescued_inr: number | null;
+  whatsapp_session_cost_range_inr: [number, number];
+  projected_whatsapp_cost_per_rescued_inr_low: number | null;
+  projected_whatsapp_cost_per_rescued_inr_high: number | null;
+  rescue_cost_ceiling_inr: number;
+  projected_whatsapp_within_ceiling: boolean | null;
   cost_scope_note: string;
 }
 

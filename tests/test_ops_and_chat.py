@@ -113,7 +113,17 @@ async def test_ops_metrics_filters_takeover_and_manual_reply_guards(
             assert m["total_contacted"] == 2
             assert m["rescued"] == 1
             assert m["rescued_pct"] == 50.0
+            assert m["actual_pilot_llm_cost_inr"] == 0.02
+            assert m["actual_pilot_infra_cost_inr"] == 0.0
+            assert m["actual_pilot_total_cost_inr"] == 0.02
+            assert m["actual_llm_cost_per_rescued_inr"] == 0.02
             assert m["actual_cost_per_rescued_inr"] == 0.02
+            assert m["whatsapp_session_cost_range_inr"] == [0.35, 0.88]
+            # 2 contacted conversations x hypothetical WA session each + actual total
+            assert m["projected_whatsapp_cost_per_rescued_inr_low"] == 0.72
+            assert m["projected_whatsapp_cost_per_rescued_inr_high"] == 1.78
+            assert m["rescue_cost_ceiling_inr"] == 10.0
+            assert m["projected_whatsapp_within_ceiling"] is True
 
             # Filters
             filtered = (await client.get("/api/ops/shipments?brand=Snitch&language=en")).json()
