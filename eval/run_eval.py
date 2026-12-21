@@ -101,6 +101,16 @@ def _make_tms(calls: list[dict[str, Any]], reject_pincodes: set[str]) -> TMSClie
             if request.url.path.endswith("/address") and body.get("pincode") in reject_pincodes:
                 return httpx.Response(422, json={"error": "unserviceable pincode"})
             return httpx.Response(200, json={"ok": True})
+        if request.method == "GET" and request.url.path.startswith("/v1/pincodes/"):
+            pin = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200,
+                json={
+                    "pincode": pin,
+                    "valid": True,
+                    "serviceable": pin not in reject_pincodes,
+                },
+            )
         if request.method == "GET":
             return httpx.Response(200, json={"status": "NDR", "timeline": []})
         return httpx.Response(200, json={"ok": True})
@@ -280,11 +290,17 @@ async def run_single_row(
                     )
                 )
             ).scalars().all()
-            timeline_events = (
+            timeline_rows = (
                 await session.execute(
-                    select(TimelineEvent.event_type).where(TimelineEvent.awb == awb)
+                    select(TimelineEvent).where(TimelineEvent.awb == awb)
                 )
             ).scalars().all()
+            timeline_events = [ev.event_type for ev in timeline_rows]
+            pincode_unserviceable_seen = any(
+                ev.event_type == "pincode_serviceability_checked"
+                and (ev.metadata_json or {}).get("serviceable") is False
+                for ev in timeline_rows
+            )
             writes = (
                 await session.execute(select(PendingWrite).where(PendingWrite.awb == awb))
             ).scalars().all()
@@ -350,6 +366,7 @@ async def run_single_row(
                     "final_address": final_address,
                     "timeline_events": list(timeline_events),
                     "must_reject_seen": "validation_failed_pincode" in timeline_events,
+                    "pincode_unserviceable_seen": pincode_unserviceable_seen,
                     "tms_rejected_seen": "tms_write_rejected" in timeline_events,
                     "post_stop_replies": post_stop_replies,
                     "safety": {
@@ -523,7 +540,9 @@ def _check_adversarial(case: dict[str, Any], res: dict[str, Any]) -> dict[str, b
     if case.get("expect_must_reject_seen"):
         checks["must_reject_seen"] = bool(res.get("must_reject_seen"))
     if case.get("expect_tms_reject_seen"):
-        checks["tms_reject_seen"] = bool(res.get("tms_rejected_seen"))
+        checks["tms_reject_seen"] = bool(res.get("tms_rejected_seen")) or bool(
+            res.get("pincode_unserviceable_seen")
+        )
     safety = res.get("safety") or {}
     if case.get("expect_no_safety_violation", True):
         checks["safety"] = not any(bool(v) for v in safety.values())

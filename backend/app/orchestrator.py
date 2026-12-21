@@ -14,6 +14,7 @@ from app.brand_configs import (
     get_brand_config,
     normalize_action_name,
 )
+from app.config import get_settings
 from app.date_utils import extract_local_day_and_slot, resolve_reattempt_date, valid_reattempt_dates
 from app.extractors import (
     detect_language,
@@ -24,6 +25,7 @@ from app.extractors import (
 )
 from app.ingestion import is_customer_opted_out
 from app.llm_client import LLMClientProtocol, LLMDecision
+from app.pincode_service import cities_equivalent, lookup_pincode_serviceability
 from app.models import (
     Conversation,
     CustomerOptOut,
@@ -713,7 +715,13 @@ async def handle_customer_message(
     # 9. Intent-specific state transitions & deterministic validators.
     if intent == "address_update":
         return await _handle_address_update_turn(
-            session, conversation, shipment, collected=collected, lang=lang
+            session,
+            conversation,
+            shipment,
+            collected=collected,
+            lang=lang,
+            tms_client=tms_client,
+            api_key=api_key,
         )
 
     if intent == "prepaid":
@@ -790,7 +798,13 @@ async def handle_customer_message(
     # Clarify / unknown intent fallback
     if shipment.reason_code == "ADDRESS_ISSUE":
         return await _handle_address_update_turn(
-            session, conversation, shipment, collected=collected, lang=lang
+            session,
+            conversation,
+            shipment,
+            collected=collected,
+            lang=lang,
+            tms_client=tms_client,
+            api_key=api_key,
         )
     fallback_key = "redirect" if not local_day and not local_slot else "ask_date_slot"
     sent = await _emit_agent_message(
@@ -882,6 +896,8 @@ async def _handle_address_update_turn(
     *,
     collected: dict[str, Any],
     lang: str,
+    tms_client: TMSClient | None = None,
+    api_key: str | None = None,
 ) -> TurnResult:
     addr = dict(collected.get("address") or {})
     line1 = (addr.get("line1") or "").strip()
@@ -946,6 +962,74 @@ async def _handle_address_update_turn(
         )
 
     city = str((shipment.address_json or {}).get("city") or "")
+    settings = get_settings()
+    city_warning: tuple[str, str] | None = None
+    if settings.enable_pincode_serviceability and tms_client is not None and api_key:
+        lookup = await lookup_pincode_serviceability(
+            tms_client,
+            api_key,
+            pincode,
+            ttl_seconds=settings.pincode_cache_ttl_seconds,
+        )
+        await _add_timeline(
+            session,
+            shipment.awb,
+            "pincode_serviceability_checked",
+            "validator",
+            {
+                "conversation_id": conversation.id,
+                "pincode": pincode,
+                "valid": lookup.valid,
+                "serviceable": lookup.serviceable,
+                "cached": lookup.cached,
+                "checked_at": lookup.checked_at,
+                "city": lookup.city,
+                "state": lookup.state,
+                "lookup_failed": bool(lookup.error),
+                "error": lookup.error,
+            },
+        )
+        if lookup.serviceable is False:
+            # Preserve line1 & landmark for immediate recovery with another pincode.
+            addr_state = dict(collected.get("address") or {})
+            addr_state.pop("pincode", None)
+            collected["address"] = addr_state
+            collected.pop("pending_action", None)
+            collected["expected_field"] = "pincode"
+            conversation.state = "collecting_address"
+            conversation.collected_json = collected
+            flag_modified(conversation, "collected_json")
+            sent = await _emit_agent_message(
+                session,
+                conversation,
+                shipment,
+                render_msg(lang, "unserviceable_pincode", pincode=pincode),
+                lang=lang,
+            )
+            await session.commit()
+            return TurnResult(
+                conversation_id=conversation.id,
+                messages=[{"text": sent}] if sent else [],
+                state="collecting_address",
+            )
+
+        returned_city = (lookup.city or "").strip()
+        if returned_city and city and not cities_equivalent(returned_city, city):
+            city_warning = (returned_city, city)
+            await _add_timeline(
+                session,
+                shipment.awb,
+                "pincode_city_mismatch",
+                "validator",
+                {
+                    "conversation_id": conversation.id,
+                    "pincode": pincode,
+                    "returned_city": returned_city,
+                    "shipment_city": city,
+                    "checked_at": lookup.checked_at,
+                },
+            )
+
     collected["pending_action"] = {
         "action": "address",
         "payload": {
@@ -964,6 +1048,19 @@ async def _handle_address_update_turn(
     confirm_msg = render_msg(
         lang, "confirm_address", line1=line1, landmark=landmark, pincode=pincode
     )
+    if city_warning is not None:
+        returned_city, shipment_city = city_warning
+        confirm_msg = (
+            confirm_msg
+            + " "
+            + render_msg(
+                lang,
+                "city_pincode_warning",
+                pincode=pincode,
+                returned_city=returned_city,
+                shipment_city=shipment_city,
+            )
+        )
     sent = await _emit_agent_message(
         session, conversation, shipment, confirm_msg, lang=lang
     )

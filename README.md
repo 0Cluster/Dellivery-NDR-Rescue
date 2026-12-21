@@ -180,5 +180,5 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 | `ENABLE_BACKGROUND_LOOPS` | `false` | Enables periodic NDR polling + 1-reminder/escalation loop |
 | `TMS_RATE_LIMIT_RPM` | `25` | Conservative per-key limit under TMS's 30 rpm cap |
 | `REMINDER_DELAY_SECONDS` | `900` | Inactivity delay before sending the single reminder |
-| `ENABLE_PINCODE_SERVICEABILITY` | `false` | Track C Bonus 1 flag (keep `false` until Track A gate passes) |
+| `ENABLE_PINCODE_SERVICEABILITY` | `true` | Track C Bonus 1 pre-write pincode serviceability lookup + per-key TTL cache |
 | `ENABLE_VOICE_FALLBACK` | `false` | Track C Bonus 3 flag (keep `false` until Track A gate passes) |

@@ -107,6 +107,11 @@ def _recording_tms():
 
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path.startswith("/v1/pincodes/"):
+            pin = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200, json={"pincode": pin, "valid": True, "serviceable": True}
+            )
         return httpx.Response(200, json={"ok": True})
 
     tms = TMSClient(

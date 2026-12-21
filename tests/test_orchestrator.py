@@ -55,6 +55,11 @@ def _make_shipment(
 
 def _ok_tms() -> TMSClient:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and request.url.path.startswith("/v1/pincodes/"):
+            pin = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(
+                200, json={"pincode": pin, "valid": True, "serviceable": True}
+            )
         return httpx.Response(200, json={"ok": True})
 
     return TMSClient(

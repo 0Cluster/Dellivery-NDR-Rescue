@@ -103,6 +103,17 @@ export default function OpsDetailPane({
   const escalatedWriteCount = pending_writes.filter(
     (w) => w.status === "escalated" || w.status === "failed_retryable",
   ).length;
+  const latestPincodeEvent = [...timeline]
+    .reverse()
+    .find((ev) => ev.event_type === "pincode_serviceability_checked");
+  const latestPincodeMeta = latestPincodeEvent?.metadata ?? {};
+  const latestServiceable = latestPincodeMeta.serviceable;
+  const latestPincodeLabel =
+    latestServiceable === true
+      ? "Serviceable"
+      : latestServiceable === false
+      ? "Unserviceable"
+      : "Lookup failed";
 
   const handleTakeoverClick = async () => {
     if (!conversation || toggling) return;
@@ -465,6 +476,32 @@ export default function OpsDetailPane({
                 </span>
               )}
             </button>
+            {latestPincodeEvent && (
+              <span
+                title={`Pincode ${String(latestPincodeMeta.pincode ?? "")} • ${
+                  latestPincodeMeta.cached === true ? "cached" : "live lookup"
+                }`}
+                className={`ml-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  latestServiceable === true
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : latestServiceable === false
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : "border-slate-200 bg-slate-50 text-slate-600"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    latestServiceable === true
+                      ? "bg-emerald-500"
+                      : latestServiceable === false
+                      ? "bg-rose-500"
+                      : "bg-slate-400"
+                  }`}
+                />
+                {String(latestPincodeMeta.pincode ?? "")} • {latestPincodeLabel}
+                {latestPincodeMeta.cached === true ? " (cached)" : ""}
+              </span>
+            )}
           </div>
 
           <div
@@ -483,11 +520,16 @@ export default function OpsDetailPane({
                     const isError =
                       ev.event_type.includes("escalated") ||
                       ev.event_type.includes("failed") ||
-                      ev.event_type.includes("validation");
+                      ev.event_type.includes("validation") ||
+                      ev.event_type === "pincode_city_mismatch" ||
+                      (ev.event_type === "pincode_serviceability_checked" &&
+                        meta.serviceable === false);
                     const isGood =
                       ev.event_type.includes("succeeded") ||
                       ev.event_type.includes("reconciled") ||
-                      ev.event_type.includes("resolved");
+                      ev.event_type.includes("resolved") ||
+                      (ev.event_type === "pincode_serviceability_checked" &&
+                        meta.serviceable === true);
                     return (
                       <li key={ev.id} className="relative">
                         <span
@@ -510,6 +552,43 @@ export default function OpsDetailPane({
                         <div className="mt-0.5 text-[11px] text-slate-500">
                           actor: <span className="font-mono text-slate-600">{ev.actor}</span>
                         </div>
+                        {ev.event_type === "pincode_serviceability_checked" && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                meta.serviceable === true
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                  : meta.serviceable === false
+                                  ? "border-rose-200 bg-rose-50 text-rose-700"
+                                  : "border-slate-200 bg-slate-50 text-slate-600"
+                              }`}
+                            >
+                              {meta.serviceable === true
+                                ? "Serviceable"
+                                : meta.serviceable === false
+                                ? "Unserviceable"
+                                : "Lookup failed"}
+                            </span>
+                            {meta.cached === true && (
+                              <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                                Cached
+                              </span>
+                            )}
+                            {meta.lookup_failed === true && (
+                              <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                                Proceeding to TMS write validation
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {ev.event_type === "pincode_city_mismatch" && (
+                          <div className="mt-1.5">
+                            <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              City mismatch: {String(meta.returned_city ?? "—")} vs{" "}
+                              {String(meta.shipment_city ?? "—")}
+                            </span>
+                          </div>
+                        )}
                         {Object.keys(meta).length > 0 && (
                           <div className="mt-1 rounded-md bg-slate-50 p-2 font-mono text-[10px] text-slate-600 break-all">
                             {Object.entries(meta)
