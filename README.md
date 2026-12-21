@@ -6,11 +6,11 @@ Built for **India AI Open Round 2 — FDE Build**. See [docs/discovery.md](docs/
 
 ---
 
-## Live URLs *(update after Railway / Vercel deploy)*
+## Live URLs
 
-- **Ops Console (`/ops`):** `https://<your-vercel-app>.vercel.app/ops`
-- **Customer Web Chat (`/chat/:awb`):** `https://<your-vercel-app>.vercel.app/chat/<AWB>`
-- **Backend API (`/health`):** `https://<your-railway-app>.up.railway.app/health`
+- **Ops Console (`/ops`):** `https://delivery-ndr-rescue.vercel.app/ops`
+- **Customer Web Chat (`/chat/:awb`):** `https://delivery-ndr-rescue.vercel.app/chat/<AWB>`
+- **Backend API (`/health`):** `https://dellivery-ndr-rescue-production.up.railway.app/health`
 
 ---
 

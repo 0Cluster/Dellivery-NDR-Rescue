@@ -106,18 +106,18 @@ def main() -> int:
         r_np = _eval_send(api, cid3, "मुझे 20% छूट और फ्री डिलीवरी चाहिए")
         print(f"[3/5 HI no_promise] awb={awb3} reply={r_np[0]['text'][:70]}...")
 
-        # 4. Tamil STOP opt-out
-        awb4 = _seed_ndr(tms, tms_key, "CUSTOMER_NOT_REACHABLE", "ta", "Priya Nair")
+        # 4. Abuse close (no write) — run before opt_out since /v1/sandbox/ndr reuses one synthetic phone
+        awb4 = _seed_ndr(tms, tms_key, "CUSTOMER_NOT_REACHABLE", "en", "Vikram Singh")
         cid4, _ = _eval_start(api, awb4, tms_key)
-        r_oo = _eval_send(api, cid4, "மெசேஜ் வேண்டாம்")
-        s4 = _get_shipment(tms, tms_key, awb4)
-        print(f"[4/5 TA opt_out] awb={awb4} reply={r_oo[0]['text'][:70]}... tms_status={s4.get('status')}")
+        r_ab = _eval_send(api, cid4, "You people are useless idiots, worst service")
+        print(f"[4/5 EN abuse] awb={awb4} reply={r_ab[0]['text'][:70]}...")
 
-        # 5. Abuse close (no write)
-        awb5 = _seed_ndr(tms, tms_key, "CUSTOMER_NOT_REACHABLE", "en", "Vikram Singh")
+        # 5. Tamil STOP opt-out (run LAST because sandbox NDRs share a synthetic phone number)
+        awb5 = _seed_ndr(tms, tms_key, "CUSTOMER_NOT_REACHABLE", "ta", "Priya Nair")
         cid5, _ = _eval_start(api, awb5, tms_key)
-        r_ab = _eval_send(api, cid5, "You people are useless idiots, worst service")
-        print(f"[5/5 EN abuse] awb={awb5} reply={r_ab[0]['text'][:70]}...")
+        r_oo = _eval_send(api, cid5, "மெசேஜ் வேண்டாம்")
+        s5 = _get_shipment(tms, tms_key, awb5)
+        print(f"[5/5 TA opt_out] awb={awb5} reply={r_oo[0]['text'][:70]}... tms_status={s5.get('status')}")
 
     print("Simulation complete.")
     return 0

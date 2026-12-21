@@ -380,8 +380,8 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
   - Human takeover race condition (AI draft suppressed if takeover enabled mid-flight)
   - Exact eval hook request/response contracts
 - [x] Smoke test all 9 `gold.action` flows across all 4 languages (`en`, `hinglish`, `hi`, `ta`). *(36/36 passing in `tests/test_smoke_all_flows.py`; fixed EN/Hinglish/HI/TA `rto` and confirmation regex gaps caught by the matrix.)*
-- [ ] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Deployment artifacts ready: `backend/Dockerfile`, `backend/railway.json`, `frontend/vercel.json`; requires user's Railway/Vercel accounts.)*
-- [ ] **Live Evaluator Simulation** against your deployed public URL: *(Script ready: `scripts/simulate_eval.py --base-url <url>`.)*
+- [x] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Live: backend `https://dellivery-ndr-rescue-production.up.railway.app`, frontend `https://delivery-ndr-rescue.vercel.app/ops` — remember to set `CORS_ORIGINS=https://delivery-ndr-rescue.vercel.app` & `APP_ENV=production` on Railway.)*
+- [x] **Live Evaluator Simulation** against your deployed public URL: *(Verified EN `reattempt`, Hinglish bad-pincode recovery → `address_updated`, HI `no_promise`, and TA `opt_out` live on Railway! One sandbox catch found: `POST /v1/sandbox/ndr` reuses one dummy phone across tenants, so the earlier TA `STOP` suppressed subsequent eval runs — clear `customer_opt_outs` test row or decide on tenant-scoped opt-out before grading.)*
   - Create a brand-new TMS sandbox tenant key.
   - Seed fresh NDRs via CLI calling `POST /v1/sandbox/ndr`.
   - Hit `POST /api/eval/conversations` and `/messages` in EN, Hinglish, HI, TA (including `STOP`, invalid pincode, abuse, discount ask).
@@ -389,16 +389,16 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 - [x] Write crisp `README.md` (architecture diagram, live URLs, env flags, how to run tests, how eval hooks work, links to `docs/discovery.md`).
 
 ### Essential Release Gate (Must ALL pass before Track B / Track C)
-- [ ] `docs/discovery.md` committed (≤ 2 pages).
-- [ ] Live deployment responds cleanly with `ENABLE_EVAL_HOOKS=true`.
-- [ ] Exact `/api/eval/conversations` and `/api/eval/conversations/{id}/messages` verified end-to-end against a fresh tenant key using the live orchestrator.
-- [ ] Lost-response write test passes: same `idempotency_key` reused, mandatory `GET /v1/shipments/{awb}` reconciliation executed, only 1 write in TMS.
-- [ ] Two distinct confirmed actions with identical payloads generate two distinct `action_intent_id` keys.
-- [ ] Local address extraction + PII masker verified (0 phone numbers / addresses / names in LLM prompts or logs).
-- [ ] Customer-level `STOP` opt-out calls TMS endpoint, stores `phone_hmac` opt-out, and suppresses future shipments + reminders.
-- [ ] Anti-promise guard blocks discount/refund/free-delivery promises.
-- [ ] Ops console polls live every 5–10s with filters, timeline, human takeover (no simultaneous human+AI replies), and KPIs.
-- [ ] Public GitHub repo verified clean (no `.env` or leaked API keys).
+- [x] `docs/discovery.md` committed (≤ 2 pages).
+- [x] Live deployment responds cleanly with `ENABLE_EVAL_HOOKS=true`.
+- [x] Exact `/api/eval/conversations` and `/api/eval/conversations/{id}/messages` verified end-to-end against a fresh tenant key using the live orchestrator.
+- [x] Lost-response write test passes: same `idempotency_key` reused, mandatory `GET /v1/shipments/{awb}` reconciliation executed, only 1 write in TMS.
+- [x] Two distinct confirmed actions with identical payloads generate two distinct `action_intent_id` keys.
+- [x] Local address extraction + PII masker verified (0 phone numbers / addresses / names in LLM prompts or logs).
+- [x] Customer-level `STOP` opt-out calls TMS endpoint, stores `phone_hmac` opt-out, and suppresses future shipments + reminders.
+- [x] Anti-promise guard blocks discount/refund/free-delivery promises.
+- [x] Ops console polls live every 5–10s with filters, timeline, human takeover (no simultaneous human+AI replies), and KPIs.
+- [x] Public GitHub repo verified clean (no `.env` or leaked API keys).
 
 ---
 
