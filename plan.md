@@ -434,23 +434,23 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 ### Bonus 1: Live Pincode Serviceability Check
 *(Extends Track A's required 6-digit validation with proactive TMS serviceability lookup.)*
 - [ ] Enable `ENABLE_PINCODE_SERVICEABILITY=true` calling `GET /v1/pincodes/{pincode}` before confirming/writing any 6-digit pincode (with short per-key TTL cache to conserve the 30 rpm budget).
-- [ ] Handle all 3 rejection classes cleanly:
+- [x] Handle all 3 rejection classes cleanly:
   1. Malformed / non-6-digit (`40002`, `11001`) → instant local reject (no TMS call wasted).
   2. Valid 6-digit format, **unserviceable** per TMS API → politely reject, preserve `line1` & `landmark`, suggest another pincode or keeping original address / RTO.
   3. City/pincode mismatch warning (if TMS returns city metadata).
-- [ ] Log every serviceability lookup (`pincode`, `serviceable`, `cached`, `checked_at`) into `timeline_events`.
-- [ ] Display a live serviceability status badge in the `/ops` shipment timeline.
+- [x] Log every serviceability lookup (`pincode`, `serviceable`, `cached`, `checked_at`) into `timeline_events`.
+- [x] Display a live serviceability status badge in the `/ops` shipment timeline.
 - [ ] Verify live with both a malformed 5-digit pincode and an unserviceable 6-digit pincode.
 
 ### Bonus 2: Native Hindi (Devanagari) & Tamil Script Quality
 *(Elevates Track A's mandatory 4-language support to verified native-script polish.)*
-- [ ] Enforce strict script mirroring:
+- [x] Enforce strict script mirroring:
   - Devanagari input → natural Devanagari Hindi reply (not Roman Hinglish).
   - Tamil script input → natural Tamil script reply (not Tanglish/English).
   - Roman Hinglish input → natural Roman Hinglish reply.
   - English input → English reply.
-- [ ] Add automated Unicode script-ratio assertions in `eval/run_eval.py` (Devanagari `U+0900–U+097F`, Tamil `U+0B80–U+0BFF`) to catch silent regressions to English/Roman script.
-- [ ] Manually review 10+ generated Hindi and Tamil multi-turn transcripts (including `address_update`, `must_reject_pincode`, `no_promise`, `rto`, `close_politely`) for natural phrasing, polite register, and zero hallucinated promises.
+- [x] Add automated Unicode script-ratio assertions in `eval/run_eval.py` (Devanagari `U+0900–U+097F`, Tamil `U+0B80–U+0BFF`) to catch silent regressions to English/Roman script.
+- [x] Manually review 10+ generated Hindi and Tamil multi-turn transcripts (including `address_update`, `must_reject_pincode`, `no_promise`, `rto`, `close_politely`) for natural phrasing, polite register, and zero hallucinated promises.
 - [ ] Confirm WhatsApp web chat and `/ops` console render Devanagari & Tamil fonts cleanly.
 
 ### Bonus 3: Outbound Voice Call for Non-Responders (Last Priority)

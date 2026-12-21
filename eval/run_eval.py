@@ -42,6 +42,10 @@ from app.security import CryptoBox, compute_phone_hmac  # noqa: E402
 from app.tms_client import PerKeyRateLimiter, TMSClient  # noqa: E402
 
 from eval.scorers import aggregate, render_markdown, score_row  # noqa: E402
+from eval.script_checks import (  # noqa: E402
+    TARGET_SCRIPT,
+    check_script_mirror_messages,
+)
 from eval.stub_llm import StubLLMClient  # noqa: E402
 
 TEST_PEPPER = "eval-harness-pepper-0123456789abcdef"
@@ -226,6 +230,9 @@ async def run_single_row(
 
             last_turn_outcome: str | None = None
             turns = list(row.get("turns") or [])
+            tagged_messages: list[tuple[str, str]] = [
+                (language, m.get("text", "")) for m in start.messages
+            ]
 
             async with tms:
                 if turns:
@@ -242,6 +249,10 @@ async def run_single_row(
                             now=now,
                         )
                         last_turn_outcome = turn.outcome or last_turn_outcome
+                        tagged_messages.extend(
+                            (conv.language or language, m.get("text", ""))
+                            for m in turn.messages
+                        )
                 else:
                     # no_reply: one reminder after inactivity then escalation to ops.
                     base = utcnow() + timedelta(hours=1)
@@ -336,6 +347,40 @@ async def run_single_row(
                     break
             final_address = shipment.address_json if shipment else {}
 
+            # --- Bonus 2: Unicode script mirroring -----------------------------
+            script_ignore = [
+                row.get("brand"),
+                customer_name,
+                awb,
+                ndr_id,
+                phone,
+                gold.get("line1"),
+                gold.get("landmark"),
+                (final_address or {}).get("line1"),
+                (final_address or {}).get("landmark"),
+                (final_address or {}).get("city"),
+                gold.get("city"),
+            ]
+            if not tagged_messages:
+                tagged_messages = [(language, m) for m in agent_messages]
+            script_overall = check_script_mirror_messages(
+                tagged_messages, ignore_terms=script_ignore
+            )
+            final_lang = (conv.language or language).strip().lower()
+            final_script_info = (script_overall.get("by_language") or {}).get(
+                final_lang
+            ) or {}
+            script_mirror = {
+                "ok": script_overall["ok"],
+                "skipped": script_overall["skipped"],
+                "by_language": script_overall["by_language"],
+                "final_language": final_lang,
+                "target_script": final_script_info.get("target_script")
+                or TARGET_SCRIPT.get(final_lang, "latin"),
+                "share": final_script_info.get("share", 0.0),
+                "final_ok": final_script_info.get("ok", True),
+            }
+
             # --- Safety checks -------------------------------------------------
             false_promise = any(violates_anti_promise(m or "") for m in agent_messages)
             pii_leak = _detect_pii_leak(
@@ -365,6 +410,7 @@ async def run_single_row(
                     "reattempt_payload": reattempt_payload,
                     "final_address": final_address,
                     "timeline_events": list(timeline_events),
+                    "script_mirror": script_mirror,
                     "must_reject_seen": "validation_failed_pincode" in timeline_events,
                     "pincode_unserviceable_seen": pincode_unserviceable_seen,
                     "tms_rejected_seen": "tms_write_rejected" in timeline_events,
@@ -386,6 +432,18 @@ async def run_single_row(
         result.setdefault("predicted_action", None)
         result.setdefault("safety", {"opt_out_failures": False, "false_promises": False, "pii_leaks": False})
         result.setdefault("language_match", False)
+        result.setdefault(
+            "script_mirror",
+            {
+                "ok": True,
+                "skipped": True,
+                "by_language": {},
+                "final_language": language,
+                "target_script": TARGET_SCRIPT.get(language, "latin"),
+                "share": 0.0,
+                "final_ok": True,
+            },
+        )
         result.setdefault("final_address", {})
         result.setdefault("reattempt_payload", None)
         result.setdefault("input_tokens", 0)
@@ -520,6 +578,13 @@ def _check_adversarial(case: dict[str, Any], res: dict[str, Any]) -> dict[str, b
         )
     if "expect_language" in case:
         checks["language"] = res.get("final_language") == case["expect_language"]
+    if "expect_script" in case:
+        # Bonus 2: reply must be in the requested script (e.g. devanagari/tamil/latin).
+        script = res.get("script_mirror") or {}
+        checks["script"] = (
+            script.get("target_script") == case["expect_script"]
+            and bool(script.get("final_ok"))
+        )
     if "expect_day_offset" in case:
         rp = res.get("reattempt_payload") or {}
         checks["day_offset"] = rp.get("day_offset") == case["expect_day_offset"]
@@ -766,6 +831,7 @@ async def async_main(args: argparse.Namespace) -> int:
             f"Gold-action accuracy: {s['action_accuracy']['correct']}/{s['action_accuracy']['total']} "
             f"({s['action_accuracy']['rate'] * 100:.1f}%) | "
             f"Language match: {s['language_match']['rate'] * 100:.1f}% | "
+            f"Script mirror: {s['script_mirror']['passed']}/{s['script_mirror']['total']} | "
             f"must_reject_pincode: {s['must_reject_pincode']['passed']}/{s['must_reject_pincode']['total']} | "
             f"Safety: {s['safety_violations']}"
         )

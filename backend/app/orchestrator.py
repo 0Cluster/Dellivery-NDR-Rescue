@@ -43,7 +43,12 @@ from app.safety import (
     violates_anti_promise,
 )
 from app.security import CryptoBox
-from app.templates import normalize_lang, render_msg, render_opener
+from app.templates import (
+    normalize_lang,
+    render_date_options,
+    render_msg,
+    render_opener,
+)
 from app.tms_client import TMSClient
 from app.write_executor import WriteResult, execute_confirmed_action
 
@@ -174,8 +179,9 @@ def _initial_language(preferred_language: str | None) -> str:
     return "en"
 
 
-def _format_suggested_dates(now: datetime | None) -> str:
-    return ", ".join(d.isoformat() for d in valid_reattempt_dates(now))
+def _format_suggested_dates(now: datetime | None, lang: str | None = None) -> str:
+    iso_dates = [d.isoformat() for d in valid_reattempt_dates(now)]
+    return render_date_options(lang, iso_dates)
 
 
 async def start_conversation(
@@ -1100,7 +1106,7 @@ async def _handle_reattempt_turn(
         day_offset=day_offset, explicit_date=explicit_date, now=now
     )
     if not date_res.ok:
-        options = _format_suggested_dates(now)
+        options = _format_suggested_dates(now, lang)
         key = "invalid_date_sunday" if (date_res.reason == "sunday" or mentions_sunday) else "invalid_date_range"
         await _add_timeline(
             session,

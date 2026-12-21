@@ -101,8 +101,18 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
 
     @app.get("/health")
-    async def health() -> dict[str, str]:
-        return {"status": "ok", "env": settings.app_env}
+    async def health() -> dict[str, Any]:
+        # Feature flags are exposed (booleans only, never secrets) so live
+        # verification can confirm which Track C bonuses are active.
+        return {
+            "status": "ok",
+            "env": settings.app_env,
+            "features": {
+                "eval_hooks": settings.enable_eval_hooks,
+                "pincode_serviceability": settings.enable_pincode_serviceability,
+                "voice_fallback": settings.enable_voice_fallback,
+            },
+        }
 
     @app.post("/webhooks/tms")
     async def tms_webhook(

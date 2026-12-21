@@ -119,6 +119,10 @@ async def test_health_and_webhook_endpoints(db_session: AsyncSession):
         h = await client.get("/health")
         assert h.status_code == 200
         assert h.json()["status"] == "ok"
+        features = h.json()["features"]
+        assert isinstance(features["pincode_serviceability"], bool)
+        assert isinstance(features["eval_hooks"], bool)
+        assert isinstance(features["voice_fallback"], bool)
 
         payload = {"event": "ndr.created", "data": _sample_event(awb="DLV701", ndr_id="NDR701")}
         r1 = await client.post("/webhooks/tms", json=payload)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date as date_cls
 from typing import Any
 
 # All 4 Track A languages are MANDATORY: en, hinglish, hi, ta.
@@ -243,10 +244,51 @@ def render_opener(
     return template.format(name=first_name, brand=brand, awb_last4=awb_last4, cod=cod_amount)
 
 
+_MONTHS: dict[str, tuple[str, ...]] = {
+    "en": (
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ),
+    "hinglish": (
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ),
+    "hi": (
+        "जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून",
+        "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर",
+    ),
+    "ta": (
+        "ஜனவரி", "பிப்ரவரி", "மார்ச்", "ஏப்ரல்", "மே", "ஜூன்",
+        "ஜூலை", "ஆகஸ்ட்", "செப்டம்பர்", "அக்டோபர்", "நவம்பர்", "டிசம்பர்",
+    ),
+}
+
+
+def format_date_localized(lang: str | None, value: str | None) -> str:
+    """Render an ISO date (YYYY-MM-DD) naturally in the conversation language."""
+    raw = str(value or "").strip()
+    if not raw:
+        return raw
+    try:
+        parsed = date_cls.fromisoformat(raw)
+    except ValueError:
+        return raw
+    language = normalize_lang(lang)
+    return f"{parsed.day} {_MONTHS[language][parsed.month - 1]} {parsed.year}"
+
+
 def render_msg(lang: str | None, key: str, **kwargs: Any) -> str:
     language = normalize_lang(lang)
     if "slot" in kwargs and kwargs["slot"]:
         raw_slot = str(kwargs["slot"]).lower()
         kwargs["slot"] = _SLOT_LABELS[language].get(raw_slot, raw_slot)
+    if "date" in kwargs and kwargs["date"]:
+        kwargs["date"] = format_date_localized(language, str(kwargs["date"]))
     template = _MESSAGES[language][key]
     return template.format(**kwargs)
+
+
+def render_date_options(lang: str | None, iso_dates: list[str]) -> str:
+    """Localized, comma-separated date options for invalid-date replies."""
+    language = normalize_lang(lang)
+    return ", ".join(format_date_localized(language, d) for d in iso_dates)

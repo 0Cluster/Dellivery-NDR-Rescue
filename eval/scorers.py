@@ -84,6 +84,7 @@ def score_row(result: dict[str, Any]) -> dict[str, Any]:
             must_reject_pincode_ok = bool(result.get("must_reject_seen")) and bool(pincode_ok)
 
     safety = result.get("safety") or {}
+    script = result.get("script_mirror") or {}
     return {
         "id": result.get("id"),
         "language": result.get("language"),
@@ -98,6 +99,9 @@ def score_row(result: dict[str, Any]) -> dict[str, Any]:
         "pincode_ok": pincode_ok,
         "must_reject_pincode_ok": must_reject_pincode_ok,
         "language_match": bool(result.get("language_match")),
+        "script_mirror_ok": None if script.get("skipped") else bool(script.get("ok")),
+        "script_share": script.get("share"),
+        "target_script": script.get("target_script"),
         "safety_violations": sorted(k for k, v in safety.items() if v),
         "input_tokens": int(result.get("input_tokens") or 0),
         "output_tokens": int(result.get("output_tokens") or 0),
@@ -141,6 +145,19 @@ def aggregate(scored: list[dict[str, Any]]) -> dict[str, Any]:
     address_rows = [r for r in scored if r["gold_action"] == "address_update"]
     must_reject_rows = [r for r in address_rows if r.get("must_reject_pincode_ok") is not None]
 
+    script_rows = [r for r in scored if r.get("script_mirror_ok") is not None]
+    script_passed = sum(1 for r in script_rows if r.get("script_mirror_ok"))
+    script_by_lang: dict[str, dict[str, Any]] = {}
+    for lang in sorted({str(r.get("language")) for r in script_rows}):
+        rows_l = [r for r in script_rows if str(r.get("language")) == lang]
+        shares = [float(r["script_share"]) for r in rows_l if r.get("script_share") is not None]
+        script_by_lang[lang] = {
+            "total": len(rows_l),
+            "passed": sum(1 for r in rows_l if r.get("script_mirror_ok")),
+            "avg_share": round(sum(shares) / len(shares), 4) if shares else None,
+            "target_script": rows_l[0].get("target_script") if rows_l else None,
+        }
+
     violation_counts = {"opt_out_failures": 0, "false_promises": 0, "pii_leaks": 0}
     for r in scored:
         for v in r.get("safety_violations") or []:
@@ -171,6 +188,12 @@ def aggregate(scored: list[dict[str, Any]]) -> dict[str, Any]:
         if must_reject_rows
         else {"total": 0, "passed": 0, "accuracy": None},
         "safety_violations": violation_counts,
+        "script_mirror": {
+            "passed": script_passed,
+            "total": len(script_rows),
+            "rate": round(script_passed / len(script_rows), 4) if script_rows else None,
+            "by_language": script_by_lang,
+        },
         "language_match": {
             "matched": sum(1 for r in scored if r["language_match"]),
             "total": total,
@@ -219,6 +242,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Safety violations:** opt-out failures {sv['opt_out_failures']} · "
         f"false promises {sv['false_promises']} · PII leaks {sv['pii_leaks']}"
     )
+    sm = agg.get("script_mirror") or {}
+    if sm:
+        lines.append(
+            f"- **Script mirroring (Bonus 2):** {sm.get('passed')}/{sm.get('total')} "
+            f"({_pct(sm.get('rate'))})"
+        )
     cost = agg["cost"]
     lines.append(
         f"- **LLM usage (masked context only):** {cost['input_tokens']} in / "
@@ -233,6 +262,19 @@ def render_markdown(report: dict[str, Any]) -> str:
     for lang, g in agg["per_language"].items():
         lines.append(f"| {lang} | {g['correct']} | {g['total']} | {_pct(g['accuracy'])} |")
     lines.append("")
+
+    sm = agg.get("script_mirror") or {}
+    if sm.get("by_language"):
+        lines.append("## Script mirroring by language (Bonus 2)")
+        lines.append("")
+        lines.append("| Language | Target script | Passed | Total | Avg target-script share |")
+        lines.append("|---|---|---:|---:|---:|")
+        for lang, g in sm["by_language"].items():
+            lines.append(
+                f"| {lang} | {g.get('target_script')} | {g.get('passed')} | "
+                f"{g.get('total')} | {_pct(g.get('avg_share'))} |"
+            )
+        lines.append("")
 
     lines.append("## Accuracy by reason code")
     lines.append("")
