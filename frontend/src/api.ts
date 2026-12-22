@@ -4,6 +4,8 @@ import type {
   BrandConfigUpdatePayload,
   ChatState,
   OpsMetrics,
+  OpsActionPayload,
+  OpsActionResponse,
   OpsMessage,
   RetryWriteResponse,
   ShipmentDetailResponse,
@@ -118,6 +120,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ outcome, actor }),
     });
+  },
+
+  executeOpsAction(
+    conversationId: string,
+    payload: OpsActionPayload,
+  ): Promise<OpsActionResponse> {
+    return request<OpsActionResponse>(
+      `/api/ops/conversations/${encodeURIComponent(conversationId)}/actions`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
   },
 
   retryPendingWrite(actionIntentId: string): Promise<RetryWriteResponse> {

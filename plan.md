@@ -551,7 +551,8 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 ### Phase 5 — Ops Queue, Structured Actions & Honest Metrics (P1, M5/G1)
 - [x] SQL-level filtering (incl. `language`, `escalated`, `needs_attention`) BEFORE pagination; cursor pagination (`cursor`, `next_cursor`, `has_more`, `total_matching`) with deterministic tie-breaker `(updated_at DESC, awb ASC)` verified past row 200 (R24).
 - [x] `POST /api/ops/conversations/{id}/resolve` rejects unverified TMS action outcomes without a confirmed `PendingWrite` (R25); UI Resolve dropdown restricted to administrative closures.
-- [x] Added `POST /api/ops/conversations/{id}/actions` for takeover-gated, validated, confirmed ops TMS writes and `GET /api/ops/diagnostics`.
+- [x] Added `POST /api/ops/conversations/{id}/actions` for takeover-gated, validated, confirmed ops TMS writes and `GET /api/ops/diagnostics`; backend also enforces opt-out, brand policy, live pincode serviceability lookup and same write-executor reconciliation as chat.
+- [x] Replaced outcome-only ops actions with structured TMS Action forms in `OpsDetailPane.tsx` (re-attempt date/slot, corrected address, COD→Prepaid, RTO reason) with proposed-change review, explicit confirmation, takeover/opt-out guards, and true pending/escalated state display; wired through `OpsPage.tsx`/`api.ts`/`types.ts` (backend coverage in `tests/test_ops_and_chat.py`).
 - [x] Metrics count distinct NDRs: `contacted` requires real outbound message, `reached` tracks inbound replies, `verified_rescues` requires `succeeded`/`reconciled` write excluding superseding RTO, `outreach_sla_pct` measured against `attempted_at`, `final_delivery_metrics.available=false`.
 - [x] Ops UI (`OpsPage.tsx`) wired with cursor pagination, range counter, **Needs Attention** filter, reset cursor on filter change, and stale-response sequence guard.
 

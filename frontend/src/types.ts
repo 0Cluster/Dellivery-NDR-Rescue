@@ -202,6 +202,33 @@ export interface RetryWriteResponse {
   error: string | null;
 }
 
+export type OpsActionName = "reattempt" | "address" | "payment_mode" | "rto";
+
+export interface OpsActionPayload {
+  action: OpsActionName;
+  confirmed?: boolean;
+  date?: string;
+  slot?: string;
+  note?: string;
+  line1?: string;
+  landmark?: string;
+  city?: string;
+  pincode?: string;
+  reason?: string;
+  actor?: string;
+}
+
+export interface OpsActionResponse {
+  action_intent_id: string;
+  idempotency_key: string;
+  action: string;
+  outcome: string;
+  reconciled: boolean;
+  confirmed: boolean;
+  attempts: number;
+  error: string | null;
+}
+
 export interface BrandConfigItem {
   brand: string;
   tone: string;

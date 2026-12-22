@@ -1,14 +1,28 @@
 from __future__ import annotations
 
+import json
+
 import httpx
 from cryptography.fernet import Fernet
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat_routes import get_chat_crypto, get_chat_llm_client, get_chat_tms_client
+from app.config import get_settings
+from app.date_utils import valid_reattempt_dates
 from app.db import get_db_session
 from app.main import create_app
-from app.models import Conversation, CustomerOptOut, Message, PendingWrite, Shipment, UsageLog
+from app.models import (
+    Conversation,
+    CustomerOptOut,
+    Message,
+    PendingWrite,
+    Shipment,
+    TimelineEvent,
+    UsageLog,
+)
 from app.ops_routes import get_ops_crypto, get_ops_tms_client
+from app.pincode_service import clear_pincode_cache
 from app.security import CryptoBox, compute_phone_hmac
 from app.tms_client import PerKeyRateLimiter, TMSClient
 
@@ -427,3 +441,290 @@ async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_ze
         assert m["rescued"] == 0
         assert m["rescued_pct"] == 0.0
         assert m["final_delivery_metrics"]["available"] is False
+
+
+async def test_ops_structured_actions_require_confirmation_takeover_and_record_validation(
+    db_session: AsyncSession, monkeypatch
+):
+    monkeypatch.setenv("ENABLE_PINCODE_SERVICEABILITY", "true")
+    get_settings.cache_clear()
+    clear_pincode_cache()
+    crypto = CryptoBox(Fernet.generate_key().decode("utf-8"))
+
+    reattempt_shipment = Shipment(
+        awb="OPS_ACT_RE",
+        ndr_id="NDR_ACT_RE",
+        brand="boAt",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=499,
+        preferred_language="en",
+        address_json={"line1": "Old 1", "landmark": "Old LM", "city": "Mumbai", "pincode": "400001"},
+        status="open",
+    )
+    reattempt_conv = Conversation(
+        id="c-act-reattempt",
+        awb=reattempt_shipment.awb,
+        state="open",
+        language="en",
+        tms_api_key_enc=crypto.encrypt("ops-act-key-reattempt"),
+    )
+    address_shipment = Shipment(
+        awb="OPS_ACT_ADDR",
+        ndr_id="NDR_ACT_ADDR",
+        brand="boAt",
+        reason_code="ADDRESS_ISSUE",
+        cod_amount=599,
+        preferred_language="en",
+        address_json={"line1": "Old 2", "landmark": "Old LM 2", "city": "Mumbai", "pincode": "400001"},
+        status="open",
+    )
+    address_conv = Conversation(
+        id="c-act-address",
+        awb=address_shipment.awb,
+        state="open",
+        language="en",
+        tms_api_key_enc=crypto.encrypt("ops-act-key-address"),
+    )
+    opted_out_shipment = Shipment(
+        awb="OPS_ACT_STOP",
+        ndr_id="NDR_ACT_STOP",
+        brand="boAt",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=699,
+        preferred_language="en",
+        address_json={"city": "Mumbai"},
+        status="open",
+        phone_hmac=compute_phone_hmac("9000000099", TEST_PEPPER),
+    )
+    opted_out_conv = Conversation(
+        id="c-act-stop",
+        awb=opted_out_shipment.awb,
+        state="open",
+        language="en",
+        tms_api_key_enc=crypto.encrypt("ops-act-key-stop"),
+    )
+    db_session.add_all(
+        [
+            reattempt_shipment,
+            reattempt_conv,
+            address_shipment,
+            address_conv,
+            opted_out_shipment,
+            opted_out_conv,
+            CustomerOptOut(
+                phone_hmac=opted_out_shipment.phone_hmac,
+                source_awb=opted_out_shipment.awb,
+                tms_opt_out_synced=True,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    writes: list[tuple[str, str | None, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path.startswith("/v1/pincodes/"):
+            pincode = path.rsplit("/", 1)[-1]
+            if pincode == "999999":
+                return httpx.Response(200, json={"valid": True, "serviceable": False})
+            return httpx.Response(
+                200, json={"valid": True, "serviceable": True, "city": "Mumbai"}
+            )
+        if request.method == "POST" and path.startswith("/v1/shipments/"):
+            writes.append(
+                (
+                    path,
+                    request.headers.get("Idempotency-Key"),
+                    json.loads(request.content.decode("utf-8")),
+                )
+            )
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "GET" and path.startswith("/v1/shipments/"):
+            return httpx.Response(
+                200,
+                json={
+                    "awb": path.split("/")[3],
+                    "status": "address_updated",
+                    "payment_mode": "PREPAID",
+                    "address": {"line1": "Flat 4", "landmark": "Metro Station", "city": "Mumbai", "pincode": "400001"},
+                },
+            )
+        return httpx.Response(404, json={"error": "unexpected"})
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    app.dependency_overrides[get_ops_crypto] = lambda: crypto
+    app.dependency_overrides[get_ops_tms_client] = lambda: tms
+
+    try:
+        async with tms:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://ops-actions"
+            ) as client:
+                valid_date = valid_reattempt_dates()[0].isoformat()
+                base_reattempt = {
+                    "action": "reattempt",
+                    "confirmed": True,
+                    "date": valid_date,
+                    "slot": "morning",
+                }
+
+                # Takeover is mandatory even for structured, confirmed actions.
+                no_takeover = await client.post(
+                    "/api/ops/conversations/c-act-reattempt/actions",
+                    json=base_reattempt,
+                )
+                assert no_takeover.status_code == 409
+                assert writes == []
+
+                await client.post(
+                    "/api/ops/conversations/c-act-reattempt/takeover",
+                    json={"enabled": True, "actor": "fatima"},
+                )
+
+                # Explicit confirmation is mandatory.
+                unconfirmed = await client.post(
+                    "/api/ops/conversations/c-act-reattempt/actions",
+                    json={**base_reattempt, "confirmed": False},
+                )
+                assert unconfirmed.status_code == 400
+
+                # Unsupported/free-form action names are rejected.
+                free_form = await client.post(
+                    "/api/ops/conversations/c-act-reattempt/actions",
+                    json={"action": "ops_resolved", "confirmed": True},
+                )
+                assert free_form.status_code == 422
+
+                bad_date = await client.post(
+                    "/api/ops/conversations/c-act-reattempt/actions",
+                    json={**base_reattempt, "date": "1999-01-01"},
+                )
+                assert bad_date.status_code == 422
+
+                reattempt_res = await client.post(
+                    "/api/ops/conversations/c-act-reattempt/actions",
+                    json=base_reattempt,
+                )
+                assert reattempt_res.status_code == 200
+                reattempt_body = reattempt_res.json()
+                assert reattempt_body["outcome"] == "succeeded"
+                assert reattempt_body["confirmed"] is True
+                assert reattempt_body["idempotency_key"] == f"ndr-{reattempt_body['action_intent_id']}"
+                assert len(writes) == 1
+                assert writes[0][0] == "/v1/shipments/OPS_ACT_RE/reattempt"
+                assert writes[0][1] == reattempt_body["idempotency_key"]
+                assert writes[0][2]["date"] == valid_date
+                assert writes[0][2]["slot"] == "morning"
+                await db_session.refresh(reattempt_shipment)
+                await db_session.refresh(reattempt_conv)
+                assert reattempt_shipment.status == "reattempt_scheduled"
+                assert reattempt_conv.state == "resolved"
+                assert reattempt_conv.outcome == "reattempt"
+
+                # Opted-out customer cannot be manually written even with takeover.
+                await client.post(
+                    "/api/ops/conversations/c-act-stop/takeover",
+                    json={"enabled": True, "actor": "fatima"},
+                )
+                stopped = await client.post(
+                    "/api/ops/conversations/c-act-stop/actions",
+                    json={**base_reattempt, "action": "rto", "reason": "refused"},
+                )
+                assert stopped.status_code == 409
+                assert len(writes) == 1
+
+                # Address action: validations + live pincode lookup before write.
+                await client.post(
+                    "/api/ops/conversations/c-act-address/takeover",
+                    json={"enabled": True, "actor": "fatima"},
+                )
+                malformed_pin = await client.post(
+                    "/api/ops/conversations/c-act-address/actions",
+                    json={
+                        "action": "address",
+                        "confirmed": True,
+                        "line1": "Flat 4",
+                        "landmark": "Metro Station",
+                        "city": "Mumbai",
+                        "pincode": "123",
+                    },
+                )
+                assert malformed_pin.status_code == 422
+                unserviceable = await client.post(
+                    "/api/ops/conversations/c-act-address/actions",
+                    json={
+                        "action": "address",
+                        "confirmed": True,
+                        "line1": "Flat 4",
+                        "landmark": "Metro Station",
+                        "city": "Mumbai",
+                        "pincode": "999999",
+                    },
+                )
+                assert unserviceable.status_code == 422
+                assert "not serviceable" in unserviceable.json()["detail"].lower()
+                assert len(writes) == 1
+
+                address_res = await client.post(
+                    "/api/ops/conversations/c-act-address/actions",
+                    json={
+                        "action": "address",
+                        "confirmed": True,
+                        "line1": "Flat 4",
+                        "landmark": "Metro Station",
+                        "city": "Mumbai",
+                        "pincode": "400001",
+                    },
+                )
+                assert address_res.status_code == 200
+                assert address_res.json()["outcome"] == "succeeded"
+                assert len(writes) == 2
+                assert writes[1][0] == "/v1/shipments/OPS_ACT_ADDR/address"
+                assert writes[1][2] == {
+                    "line1": "Flat 4",
+                    "landmark": "Metro Station",
+                    "city": "Mumbai",
+                    "pincode": "400001",
+                }
+                await db_session.refresh(address_shipment)
+                assert address_shipment.status == "address_updated"
+                assert address_shipment.address_json["pincode"] == "400001"
+
+                # Pincode lookup evidence is recorded without leaking full address fields.
+                events = (
+                    await db_session.execute(
+                        select(TimelineEvent).where(
+                            TimelineEvent.awb == address_shipment.awb,
+                            TimelineEvent.event_type == "pincode_serviceability_checked",
+                        )
+                    )
+                ).scalars().all()
+                assert len(events) == 2
+                assert all(e.metadata_json.get("source") == "ops_action" for e in events)
+                assert all("line1" not in e.metadata_json for e in events)
+                assert {e.metadata_json.get("serviceable") for e in events} == {False, True}
+
+                # RTO requires a reason.
+                await client.post(
+                    "/api/ops/conversations/c-act-address/takeover",
+                    json={"enabled": True, "actor": "fatima"},
+                )
+                blank_rto = await client.post(
+                    "/api/ops/conversations/c-act-address/actions",
+                    json={"action": "rto", "confirmed": True, "reason": " "},
+                )
+                assert blank_rto.status_code == 422
+    finally:
+        clear_pincode_cache()
+        get_settings.cache_clear()

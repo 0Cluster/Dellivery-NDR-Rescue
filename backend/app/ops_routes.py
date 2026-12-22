@@ -36,6 +36,7 @@ from app.models import (
     VoiceCall,
     utcnow,
 )
+from app.pincode_service import lookup_pincode_serviceability
 from app.safety import mask_pii, violates_anti_promise
 from app.security import CryptoBox
 from app.tms_client import TMSClient, get_shared_tms_client
@@ -933,6 +934,13 @@ async def execute_ops_action(
             detail="Explicit confirmation (confirmed=true) is required before executing a TMS write.",
         )
 
+    phone_hmac = conv.phone_hmac or shipment.phone_hmac
+    if conv.state == "opted_out" or await is_customer_opted_out(session, phone_hmac):
+        raise HTTPException(
+            status_code=409,
+            detail="Customer has permanently opted out (STOP). Manual TMS actions are blocked.",
+        )
+
     action = body.action.strip()
     if action not in ("reattempt", "address", "payment_mode", "rto"):
         raise HTTPException(status_code=422, detail=f"Unsupported ops action: {action}")
@@ -943,6 +951,16 @@ async def execute_ops_action(
             status_code=409,
             detail=f"Action '{action}' is disabled by brand policy for {shipment.brand}.",
         )
+
+    settings = get_settings()
+    api_key = ""
+    if conv.tms_api_key_enc:
+        try:
+            api_key = crypto.decrypt(conv.tms_api_key_enc) or ""
+        except ValueError:
+            api_key = ""
+    if not api_key:
+        api_key = settings.tms_api_key
 
     payload: dict[str, Any]
     if action == "reattempt":
@@ -973,21 +991,51 @@ async def execute_ops_action(
                 status_code=422,
                 detail="Address update requires line1, landmark, city, and a valid 6-digit pincode.",
             )
+        if settings.enable_pincode_serviceability and tms_client is not None and api_key:
+            lookup = await lookup_pincode_serviceability(
+                tms_client,
+                api_key,
+                pincode,
+                ttl_seconds=settings.pincode_cache_ttl_seconds,
+            )
+            session.add(
+                TimelineEvent(
+                    awb=shipment.awb,
+                    event_type="pincode_serviceability_checked",
+                    actor=body.actor,
+                    metadata_json={
+                        "conversation_id": conv.id,
+                        "pincode": pincode,
+                        "valid": lookup.valid,
+                        "serviceable": lookup.serviceable,
+                        "cached": lookup.cached,
+                        "checked_at": lookup.checked_at,
+                        "city": lookup.city,
+                        "state": lookup.state,
+                        "lookup_failed": bool(lookup.error),
+                        "error": lookup.error,
+                        "source": "ops_action",
+                    },
+                )
+            )
+            if lookup.serviceable is False:
+                await session.commit()
+                raise HTTPException(
+                    status_code=422,
+                    detail="Pincode is not serviceable for delivery; no TMS write was executed.",
+                )
+            await session.commit()
         payload = {"line1": line1, "landmark": landmark, "city": city, "pincode": pincode}
     elif action == "payment_mode":
+        if (shipment.payment_mode or "").strip().lower() == "prepaid":
+            raise HTTPException(status_code=409, detail="Shipment is already recorded as prepaid.")
         payload = {"mode": "prepaid"}
     else:
-        payload = {"reason": (body.reason or "ops_confirmed_rto").strip()[:200]}
+        reason = (body.reason or "").strip()[:200]
+        if not reason:
+            raise HTTPException(status_code=422, detail="An RTO reason is required.")
+        payload = {"reason": reason}
 
-    settings = get_settings()
-    api_key = ""
-    if conv.tms_api_key_enc:
-        try:
-            api_key = crypto.decrypt(conv.tms_api_key_enc) or ""
-        except ValueError:
-            api_key = ""
-    if not api_key:
-        api_key = settings.tms_api_key
     if not api_key:
         raise HTTPException(status_code=400, detail="No TMS API key available for this shipment.")
 

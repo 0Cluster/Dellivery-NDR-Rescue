@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  OpsActionPayload,
+  OpsActionResponse,
   OpsMetrics,
   ShipmentDetailResponse,
   ShipmentFilters,
@@ -207,6 +209,18 @@ export default function OpsPage() {
   const handleResolve = async (conversationId: string, outcome: string) => {
     await api.resolveConversation(conversationId, outcome, "ops_agent");
     await refreshAll(selectedAwbRef.current);
+  };
+
+  const handleExecuteAction = async (
+    conversationId: string,
+    payload: OpsActionPayload,
+  ): Promise<OpsActionResponse> => {
+    const result = await api.executeOpsAction(conversationId, {
+      ...payload,
+      actor: payload.actor ?? "ops_agent",
+    });
+    await refreshAll(selectedAwbRef.current);
+    return result;
   };
 
   const handleRetryWrite = async (actionIntentId: string) => {
@@ -559,6 +573,7 @@ export default function OpsPage() {
               onToggleTakeover={handleToggleTakeover}
               onSendOpsMessage={handleSendOpsMessage}
               onResolve={handleResolve}
+              onExecuteAction={handleExecuteAction}
               onRetryWrite={handleRetryWrite}
               onTriggerVoiceFallback={handleTriggerVoiceFallback}
               onInputFocusChange={setInputFocused}

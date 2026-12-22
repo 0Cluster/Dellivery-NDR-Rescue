@@ -4,6 +4,7 @@ import {
   Ban,
   Bot,
   CheckCircle2,
+  ClipboardCheck,
   ExternalLink,
   Eye,
   EyeOff,
@@ -17,7 +18,12 @@ import {
   ShieldAlert,
   User,
 } from "lucide-react";
-import type { ShipmentDetailResponse } from "../types";
+import type {
+  OpsActionName,
+  OpsActionPayload,
+  OpsActionResponse,
+  ShipmentDetailResponse,
+} from "../types";
 import {
   formatCurrencyINR,
   formatDateTimeIST,
@@ -33,10 +39,40 @@ interface OpsDetailPaneProps {
   onToggleTakeover: (conversationId: string, enabled: boolean) => Promise<void>;
   onSendOpsMessage: (conversationId: string, text: string) => Promise<void>;
   onResolve: (conversationId: string, outcome: string) => Promise<void>;
+  onExecuteAction: (
+    conversationId: string,
+    payload: OpsActionPayload,
+  ) => Promise<OpsActionResponse>;
   onRetryWrite: (actionIntentId: string) => Promise<void>;
   onTriggerVoiceFallback: (awb: string) => Promise<void>;
   onInputFocusChange: (focused: boolean) => void;
   onScrollActivity: () => void;
+}
+
+interface PendingOpsAction {
+  payload: OpsActionPayload;
+  summary: Array<{ label: string; value: string }>;
+}
+
+function istDateString(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(d);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+function isSundayIST(dateStr: string): boolean {
+  const d = new Date(`${dateStr}T12:00:00+05:30`);
+  if (Number.isNaN(d.getTime())) return false;
+  return (
+    d.toLocaleDateString("en-US", { timeZone: "Asia/Kolkata", weekday: "short" }) ===
+    "Sun"
+  );
 }
 
 export default function OpsDetailPane({
@@ -45,6 +81,7 @@ export default function OpsDetailPane({
   onToggleTakeover,
   onSendOpsMessage,
   onResolve,
+  onExecuteAction,
   onRetryWrite,
   onTriggerVoiceFallback,
   onInputFocusChange,
@@ -62,6 +99,19 @@ export default function OpsDetailPane({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<"timeline" | "writes" | "voice">("timeline");
 
+  const [showActionPanel, setShowActionPanel] = useState(false);
+  const [actionType, setActionType] = useState<OpsActionName>("reattempt");
+  const [actionDate, setActionDate] = useState("");
+  const [actionSlot, setActionSlot] = useState("morning");
+  const [actionNote, setActionNote] = useState("");
+  const [actionLine1, setActionLine1] = useState("");
+  const [actionLandmark, setActionLandmark] = useState("");
+  const [actionCity, setActionCity] = useState("");
+  const [actionPincode, setActionPincode] = useState("");
+  const [actionReason, setActionReason] = useState("");
+  const [pendingAction, setPendingAction] = useState<PendingOpsAction | null>(null);
+  const [executingAction, setExecutingAction] = useState(false);
+
   const prevAwbRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -71,13 +121,25 @@ export default function OpsDetailPane({
       setOpsDraft("");
       setActionError(null);
       setActionNotice(null);
+      setShowActionPanel(false);
+      setPendingAction(null);
+      setActionType("reattempt");
+      setActionDate("");
+      setActionSlot("morning");
+      setActionNote("");
+      setActionReason("");
+      const addr = detail?.shipment.address;
+      setActionLine1(String(addr?.line1 ?? ""));
+      setActionLandmark(String(addr?.landmark ?? ""));
+      setActionCity(String(addr?.city ?? ""));
+      setActionPincode(String(addr?.pincode ?? ""));
       if (detail?.pending_writes.some((w) => w.status === "escalated" || w.status === "failed_retryable")) {
         setRightTab("writes");
       } else {
         setRightTab("timeline");
       }
     }
-  }, [detail?.shipment.awb, detail?.pending_writes]);
+  }, [detail?.shipment.awb, detail?.pending_writes, detail?.shipment.address]);
 
   if (loading && !detail) {
     return (
@@ -198,6 +260,134 @@ export default function OpsDetailPane({
       setActionError(err instanceof Error ? err.message : "Voice fallback failed.");
     } finally {
       setTriggeringVoice(false);
+    }
+  };
+
+  const handleReviewAction = () => {
+    if (!conversation) return;
+    setActionError(null);
+    setActionNotice(null);
+    if (!takeover) {
+      setActionError("Enable Take Over Chat before preparing a manual TMS action.");
+      return;
+    }
+    if (optedOut) {
+      setActionError("Customer permanently opted out (STOP); manual TMS actions are disabled.");
+      return;
+    }
+
+    let payload: OpsActionPayload;
+    let summary: Array<{ label: string; value: string }>;
+
+    if (actionType === "reattempt") {
+      const date = actionDate.trim();
+      const today = istDateString(0);
+      const maxDate = istDateString(3);
+      if (!date) {
+        setActionError("Choose a re-attempt date.");
+        return;
+      }
+      if (date < today || date > maxDate) {
+        setActionError("Re-attempt date must be within today to +3 days IST.");
+        return;
+      }
+      if (isSundayIST(date)) {
+        setActionError("Re-attempt date cannot be a Sunday.");
+        return;
+      }
+      if (!actionSlot) {
+        setActionError("Choose a re-attempt slot.");
+        return;
+      }
+      const note = actionNote.trim();
+      payload = {
+        action: "reattempt",
+        date,
+        slot: actionSlot,
+        ...(note ? { note } : {}),
+      };
+      summary = [
+        { label: "Action", value: "Re-attempt delivery" },
+        { label: "Date", value: date },
+        { label: "Slot", value: humanizeCode(actionSlot) },
+        ...(note ? [{ label: "Note", value: note }] : []),
+      ];
+    } else if (actionType === "address") {
+      const line1 = actionLine1.trim();
+      const landmark = actionLandmark.trim();
+      const city = actionCity.trim();
+      const pincode = actionPincode.trim();
+      if (!line1 || !landmark || !city) {
+        setActionError("Address update requires house/street, landmark, and city.");
+        return;
+      }
+      if (!/^\d{6}$/.test(pincode)) {
+        setActionError("Address update requires a valid 6-digit pincode.");
+        return;
+      }
+      payload = { action: "address", line1, landmark, city, pincode };
+      summary = [
+        { label: "Action", value: "Correct address update" },
+        { label: "Line 1", value: line1 },
+        { label: "Landmark", value: landmark },
+        { label: "City", value: city },
+        { label: "Pincode", value: pincode },
+      ];
+    } else if (actionType === "payment_mode") {
+      if ((shipment.payment_mode ?? "").toLowerCase() === "prepaid") {
+        setActionError("Shipment is already recorded as prepaid.");
+        return;
+      }
+      payload = { action: "payment_mode" };
+      summary = [
+        { label: "Action", value: "Switch payment mode" },
+        { label: "Change", value: "COD → Prepaid" },
+      ];
+    } else {
+      const reason = actionReason.trim();
+      if (!reason) {
+        setActionError("Enter an RTO reason before preparing the action.");
+        return;
+      }
+      payload = { action: "rto", reason };
+      summary = [
+        { label: "Action", value: "Mark RTO / return" },
+        { label: "Reason", value: reason },
+      ];
+    }
+
+    setPendingAction({ payload, summary });
+  };
+
+  const handleConfirmAction = async () => {
+    if (!conversation || !pendingAction || executingAction) return;
+    setExecutingAction(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const result = await onExecuteAction(conversation.id, {
+        ...pendingAction.payload,
+        confirmed: true,
+      });
+      if (result.confirmed) {
+        setActionNotice(
+          `TMS ${humanizeCode(result.action)} ${humanizeCode(result.outcome)} ` +
+            `(Idempotency-Key ${result.idempotency_key}).`,
+        );
+      } else {
+        setActionError(
+          `TMS ${humanizeCode(result.action)} ${humanizeCode(result.outcome)}` +
+            `${result.error ? `: ${result.error}` : ""}. ` +
+            "Use TMS Writes to retry the original intent.",
+        );
+      }
+      setPendingAction(null);
+      setShowActionPanel(false);
+      setRightTab("writes");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Manual TMS action failed.");
+    } finally {
+      setExecutingAction(false);
     }
   };
 
@@ -355,6 +545,33 @@ export default function OpsDetailPane({
                 {showMasked ? "Showing: Masked to LLM" : "Showing: Ops View"}
               </button>
 
+              {conversation &&
+                conversation.state !== "resolved" &&
+                !optedOut && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowActionPanel((v) => !v);
+                      setPendingAction(null);
+                      setActionError(null);
+                      setActionNotice(null);
+                    }}
+                    title={
+                      takeover
+                        ? "Prepare a validated manual TMS action"
+                        : "Open form (enable Take Over Chat before executing)"
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                      showActionPanel
+                        ? "border-indigo-300 bg-indigo-50 text-indigo-800"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <ClipboardCheck className="h-3 w-3" />
+                    {showActionPanel ? "Close TMS Action" : "TMS Action"}
+                  </button>
+                )}
+
               {conversation && conversation.state !== "resolved" && (
                 <div className="flex items-center gap-1">
                   <select
@@ -380,6 +597,245 @@ export default function OpsDetailPane({
               )}
             </div>
           </div>
+
+          {showActionPanel && conversation && (
+            <div className="border-b border-slate-200 bg-slate-50/80 px-3.5 py-3">
+              {pendingAction ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                      <ShieldAlert className="h-3.5 w-3.5" />
+                      Confirm manual TMS write
+                    </span>
+                    <span className="rounded bg-white/70 px-1.5 py-0.5 font-mono text-[10px] text-amber-800">
+                      takeover active
+                    </span>
+                  </div>
+                  <dl className="mt-2 space-y-1">
+                    {pendingAction.summary.map((item) => (
+                      <div key={item.label} className="flex gap-2">
+                        <dt className="w-20 shrink-0 text-amber-700">{item.label}</dt>
+                        <dd className="break-all font-medium text-slate-900">
+                          {item.value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  <p className="mt-2 text-[11px] leading-snug text-amber-800">
+                    Executing creates a new action-intent and Idempotency-Key and runs the
+                    same validation, pincode lookup, write executor and reconciliation as chat.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleConfirmAction}
+                      disabled={executingAction || !takeover}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-amber-800 disabled:bg-slate-300"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {executingAction ? "Executing TMS Action…" : "Confirm & Execute TMS Action"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAction(null)}
+                      disabled={executingAction}
+                      className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 disabled:opacity-60"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handleReviewAction();
+                  }}
+                  className="space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <ClipboardCheck className="h-3.5 w-3.5 text-indigo-600" />
+                      Structured TMS Action (no free-form outcome writes)
+                    </span>
+                    {!takeover && (
+                      <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                        Enable Take Over Chat first
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      Action
+                      <select
+                        value={actionType}
+                        onChange={(e) => {
+                          setActionType(e.target.value as OpsActionName);
+                          setPendingAction(null);
+                        }}
+                        onFocus={() => onInputFocusChange(true)}
+                        onBlur={() => onInputFocusChange(false)}
+                        className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                      >
+                        <option value="reattempt">Re-attempt delivery</option>
+                        <option value="address">Correct address update</option>
+                        <option value="payment_mode">Switch COD → Prepaid</option>
+                        <option value="rto">Mark RTO / return</option>
+                      </select>
+                    </label>
+
+                    {actionType === "reattempt" && (
+                      <>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-[11px] font-medium text-slate-600">
+                            Date (IST)
+                            <input
+                              type="date"
+                              value={actionDate}
+                              min={istDateString(0)}
+                              max={istDateString(3)}
+                              onChange={(e) => setActionDate(e.target.value)}
+                              onFocus={() => onInputFocusChange(true)}
+                              onBlur={() => onInputFocusChange(false)}
+                              className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            />
+                          </label>
+                          <label className="text-[11px] font-medium text-slate-600">
+                            Slot
+                            <select
+                              value={actionSlot}
+                              onChange={(e) => setActionSlot(e.target.value)}
+                              onFocus={() => onInputFocusChange(true)}
+                              onBlur={() => onInputFocusChange(false)}
+                              className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            >
+                              <option value="morning">Morning</option>
+                              <option value="afternoon">Afternoon</option>
+                              <option value="evening">Evening</option>
+                            </select>
+                          </label>
+                        </div>
+                        <label className="text-[11px] font-medium text-slate-600 sm:col-span-2">
+                          Note (optional)
+                          <input
+                            type="text"
+                            value={actionNote}
+                            maxLength={200}
+                            onChange={(e) => setActionNote(e.target.value)}
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            placeholder="e.g., customer confirmed via phone"
+                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          />
+                          <span className="mt-0.5 block text-[10px] font-normal text-slate-400">
+                            Allowed: today through +3 days IST, excluding Sundays.
+                          </span>
+                        </label>
+                      </>
+                    )}
+
+                    {actionType === "address" && (
+                      <>
+                        <label className="text-[11px] font-medium text-slate-600 sm:col-span-2">
+                          House / street (line1)
+                          <input
+                            type="text"
+                            value={actionLine1}
+                            onChange={(e) => setActionLine1(e.target.value)}
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            placeholder="Flat / house, street"
+                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          />
+                        </label>
+                        <label className="text-[11px] font-medium text-slate-600">
+                          Landmark
+                          <input
+                            type="text"
+                            value={actionLandmark}
+                            onChange={(e) => setActionLandmark(e.target.value)}
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            placeholder="Nearby landmark"
+                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          />
+                        </label>
+                        <label className="text-[11px] font-medium text-slate-600">
+                          City
+                          <input
+                            type="text"
+                            value={actionCity}
+                            onChange={(e) => setActionCity(e.target.value)}
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            placeholder="City"
+                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          />
+                        </label>
+                        <label className="text-[11px] font-medium text-slate-600">
+                          Pincode
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={actionPincode}
+                            onChange={(e) =>
+                              setActionPincode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                            }
+                            onFocus={() => onInputFocusChange(true)}
+                            onBlur={() => onInputFocusChange(false)}
+                            placeholder="6-digit pincode"
+                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          />
+                        </label>
+                      </>
+                    )}
+
+                    {actionType === "payment_mode" && (
+                      <p className="rounded-md border border-slate-200 bg-white px-2.5 py-2 text-[11px] text-slate-600 sm:col-span-2">
+                        Proposed change: switch this COD shipment to{" "}
+                        <strong className="text-slate-800">Prepaid</strong>. Current payment mode:{" "}
+                        <strong className="text-slate-800">
+                          {humanizeCode(shipment.payment_mode)}
+                        </strong>
+                        .
+                      </p>
+                    )}
+
+                    {actionType === "rto" && (
+                      <label className="text-[11px] font-medium text-slate-600 sm:col-span-2">
+                        RTO reason
+                        <input
+                          type="text"
+                          value={actionReason}
+                          maxLength={200}
+                          onChange={(e) => setActionReason(e.target.value)}
+                          onFocus={() => onInputFocusChange(true)}
+                          onBlur={() => onInputFocusChange(false)}
+                          placeholder="e.g., customer refused / never ordered"
+                          className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400">
+                      A review step with explicit confirmation follows before any TMS write.
+                    </span>
+                    <button
+                      type="submit"
+                      disabled={!takeover}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
+                    >
+                      Review Action
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
 
           <div
             onScroll={onScrollActivity}
