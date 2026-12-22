@@ -2,7 +2,7 @@
 
 > **Rule #1:** Ship, verify, and deploy **Track A (Essentials: M1–M6 + Engineering + Eval Hooks)** to a working, tested state **before** spending time on **Track B (Good-to-Have)** or **Track C (Bonus +30)**. A broken core loses far more points than a missing bonus.
 >
-> **Current Status:** Phase A0 ✅ · Phase A1 ✅ · Phase A2 ✅ · Phase A3 ✅ · Phase A4 ✅ · Phase A5 (tests 72/72 incl. 9-flow × 4-lang smoke matrix, Dockerfile/railway.json, `simulate_eval.py`, `README.md`) ✅ — **ready for public repo push, Railway/Vercel deploy, and live evaluator simulation**.
+> **Current Status:** Track A ✅ · Track B G1/G2 ✅ · Bonus 1/2/3 ✅ · Remediation Phases 0–6 ✅ · Phase 7 production hardening **deferred** (see [docs/release_report.md](docs/release_report.md)). Offline eval: 300/300 gold actions, 77/77 adversarial cases, 0 safety violations, 0 duplicate effects; backend suite 137 passed.
 
 ---
 
@@ -127,7 +127,8 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 ├── .env.example                     # Env template (copy to .env; never commit)
 ├── .gitignore                       # Ignores .env, .venv, node_modules, dataset
 ├── docs/
-│   └── discovery.md                 # M1 discovery note (<= 2 pages) [DONE]
+│   ├── discovery.md                 # M1 discovery note (<= 2 pages) [DONE]
+│   └── release_report.md            # Phase 6 handoff: regression matrix, evidence, limitations [DONE]
 ├── backend/
 │   ├── Dockerfile                   # Railway container (runs alembic + uvicorn) [A5]
 │   ├── railway.json                 # Railway deploy & /health check config [A5]
@@ -192,8 +193,9 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │   ├── test_orchestrator.py         # Full flows, STOP, takeover race, abuse, reminder [A2]
 │   ├── test_eval_hooks.py           # Eval hook contract, scoped key, 404 flag gate [A2]
 │   ├── test_ops_and_chat.py         # Ops metrics/filters/takeover/retry & chat API [A4]
-│   └── test_smoke_all_flows.py      # 36-case matrix: 9 gold.action flows x 4 languages [A5]
-├── eval/                            # 300-conv harness & adversarial suite [Track B G1]
+│   ├── test_smoke_all_flows.py      # 36-case matrix: 9 gold.action flows x 4 languages [A5]
+│   └── test_eval_gates.py           # Eval modes, gate failures, sanitized reports, 77-case matrix [R6]
+├── eval/                            # 300-conv harness, 77-case adversarial suite, gates [Track B G1]
 └── scripts/
     ├── seed_sandbox_ndr.py          # Dev-only CLI utility to seed fresh sandbox NDRs [A4]
     └── simulate_eval.py             # Live evaluator simulation against deployed URL [A5]
@@ -557,10 +559,24 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 - [x] Ops UI (`OpsPage.tsx`) wired with cursor pagination, range counter, **Needs Attention** filter, reset cursor on filter change, and stale-response sequence guard.
 
 ### Phase 6 — Eval Harness, CI & Docs
-- [x] Added explicit eval mode label and nonzero exit gates on safety violations / `must_reject_pincode` regressions in `eval/run_eval.py`.
+- [x] Three explicit modes in `eval/run_eval.py` (`offline_stub_fake_tms`, `real_model_fake_tms`, `deployed_hooks_sandbox_tms`); reports include classifier call/fallback frequency and `missing_credentials`; `--llm gemini` fails closed with a warning if credentials are absent.
+- [x] Live mode independently verifies final TMS state/timeline delta via `GET /v1/shipments/{awb}` before/after hooks (date/slot/address/prepaid/opt-out/RTO checks, no-write absence, duplicate-effect count, unverified-field reporting); local ops data is diagnostic only.
+- [x] Offline pinned clock + real IST live dates; Sunday/out-of-window matrix; no grading of silent conversations immediately after creation (scheduler uses fake time; `no_reply` handled via timed offline cases).
+- [x] Expanded adversarial suite to **77 distinct scenarios** across `en`/`hinglish`/`hi`/`ta` (critical behaviours parameterized across all four languages; original 300 labels untouched).
+- [x] CLI exit gates fail closed on safety violations, duplicate applied effects, `gold.action`/language/script/`must_reject_pincode` regressions, missing credentials, and failed required adversarial cases; aggregate reports include revision, mode, timestamp and explicit denominators with no raw PII.
 - [x] Added `.github/workflows/ci.yml` (Python 3.12 pytest, offline adversarial gate, disposable Postgres Alembic smoke test, Windows TZ check, frontend typecheck/build).
-- [x] Updated `.gitignore` (`*.tsbuildinfo`) and replaced placeholder `tests/README.md`. *(Run `git rm --cached frontend/tsconfig.tsbuildinfo` outside read-only `.git` sandbox.)*
-- [x] Disposable PostgreSQL migration rehearsal (`0001→0003`) verified in CI run `51094059574`.
+- [x] Updated `.gitignore` (`*.tsbuildinfo`) and replaced placeholder `tests/README.md`; `frontend/tsconfig.tsbuildinfo` is not tracked.
+- [x] Safe operational indicators in `/api/ops/diagnostics` (scheduler enabled/running + heartbeat, last poll, oldest pending age, pending/escalated counts, reconciliations, classifier/voice mode) with `/health` kept minimal.
+- [x] README updated with current 77-case adversarial results, duplicate-effect reporting, 4-language STOP/cross-script coverage and corrected Tamil example; discovery note remains within 2 pages (774 words).
+- [x] Phase 6 handoff report written in [docs/release_report.md](docs/release_report.md) with R01–R28 mapping, separate offline/live denominators, and explicit unverified items.
+- [x] Disposable PostgreSQL migration rehearsal (`0001→0003`) verified in CI run `51094059574`; CI run `51100047317` green for `5d3b881`.
 - [x] Production deploy verified on GitHub deployment `2cbb2bb` (success): `/health` reports `eval_hooks=true`, `pincode_serviceability=true`, `voice_fallback=true`, `background_loops=false`; `/api/ops/diagnostics` returns `voice_mode=mock` and `gemini_configured=true`; live `/ops` bundle includes the admin-only `Ops Resolved (Admin)` label.
 - [x] Live sandbox re-verification against deployed Railway URL with a fresh TMS tenant (unique synthetic phones seeded via `/webhooks/tms` to avoid the shared sandbox phone): EN reattempt → `REATTEMPT_SCHEDULED`; Hinglish bad-pin recovery → `address` succeeded + `ADDRESS_UPDATED`; HI discount ask → no write; EN abuse → `closed_politely` no write; TA STOP → customer opt-out + TMS `opt_out` succeeded; missing-phone STOP → `customer_level_coverage=incomplete_missing_phone`. Pending writes and escalated writes both `0`.
 - [x] Cleared stale production `customer_opt_outs` row for the shared TMS sandbox synthetic phone before grading: fresh-tenant probe returned an opener (`opener_len=200`), confirming shared-phone opt-out no longer suppresses `/api/eval/conversations`. Note for future reruns: `scripts/simulate_eval.py` step 5 re-opts out the shared phone, so delete its `customer_opt_outs` row (last observed `source_awb='DLVSFD323DD5'`) before grading.
+
+### Phase 7 — Production Hardening (Deferred)
+- [ ] Authenticated ops roles/RBAC and server-side authorization on ops mutations; expiring shipment-scoped customer links; keep grading hooks isolated outside evaluation window.
+- [ ] Validate provider callbacks (TMS/voice) using documented signatures or tenant verification; prevent duplicate/out-of-order callback effects; define retention/deletion for chat, payloads, transcripts, logs and backups.
+- [ ] Authorized live Gemini benchmark and final-revision `eval/run_eval.py --live` run with fresh tenant key and sanitized evidence.
+- [ ] Real Twilio call with paid credentials + consenting test number (otherwise keep labeled mock demonstrated; paid calling unverified).
+- [ ] Optional business-impact projection view with explicit assumptions, never presented as observed savings.

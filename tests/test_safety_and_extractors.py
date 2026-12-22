@@ -209,6 +209,33 @@ async def test_gemini_client_parses_structured_json_and_usage():
     assert captured_body["generationConfig"]["responseMimeType"] == "application/json"
 
 
+async def test_gemini_client_malformed_or_failed_response_returns_none():
+    def malformed_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "not-json"}]}}]},
+        )
+
+    def error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "unavailable"})
+
+    malformed = GeminiClient(
+        api_key="fake-test-key",
+        transport=httpx.MockTransport(malformed_handler),
+    )
+    assert await malformed.classify({"masked_message": "changed my mind"}) is None
+
+    unavailable = GeminiClient(
+        api_key="fake-test-key",
+        transport=httpx.MockTransport(error_handler),
+    )
+    assert await unavailable.classify({"masked_message": "changed my mind"}) is None
+
+    unconfigured = GeminiClient(api_key="", transport=httpx.MockTransport(error_handler))
+    assert unconfigured.configured is False
+    assert await unconfigured.classify({"masked_message": "hello"}) is None
+
+
 @pytest.mark.parametrize(
     "phone_variant",
     [

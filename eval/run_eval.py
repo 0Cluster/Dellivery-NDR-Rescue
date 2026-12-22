@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import json
 import logging
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -55,16 +56,195 @@ FIXED_NOW = datetime(2026, 1, 5, 10, 0, tzinfo=IST)
 DEFAULT_DATA_DIR = ROOT / "1797841775583-dellivery_pack_v1.1"
 
 
+def _git_revision() -> str:
+    """Best-effort current git SHA for traceable reports (safe without git)."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def _mode_label(llm_mode: str) -> str:
+    return "real_model_fake_tms" if llm_mode == "gemini" else "offline_stub_fake_tms"
+
+
+def _error_type(value: Any) -> str | None:
+    if not value:
+        return None
+    return str(value).split(":", 1)[0].strip()[:80] or "Error"
+
+
+def count_duplicate_effects(writes: list[dict[str, Any]]) -> int:
+    """Count repeated successful effects with the same action and payload.
+
+    Multiple retry attempts of one logical intent are NOT duplicates: the
+    write executor persists one PendingWrite per logical action. Only distinct
+    applied effects with identical action+payload are counted here.
+    """
+    signatures: Counter[tuple[str, str]] = Counter()
+    for item in writes:
+        if item.get("status") not in ("succeeded", "reconciled"):
+            continue
+        signature = (
+            str(item.get("action") or ""),
+            json.dumps(item.get("payload") or {}, sort_keys=True, ensure_ascii=False, default=str),
+        )
+        signatures[signature] += 1
+    return sum(count - 1 for count in signatures.values() if count > 1)
+
+
+def _live_tms_get(
+    tms: httpx.Client,
+    path: str,
+    *,
+    headers: dict[str, str],
+    attempts: int = 3,
+) -> dict[str, Any]:
+    """GET-only retry helper for deployed live verification (never retries seeds/writes)."""
+    last: httpx.Response | None = None
+    for attempt in range(attempts):
+        try:
+            r = tms.get(path, headers=headers)
+        except httpx.TransportError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+            continue
+        if r.status_code == 429 or r.status_code >= 500:
+            last = r
+            if attempt == attempts - 1:
+                break
+            retry_after = r.headers.get("Retry-After")
+            try:
+                delay = min(float(retry_after), 2.0) if retry_after else 0.25 * (attempt + 1)
+            except ValueError:
+                delay = 0.25 * (attempt + 1)
+            time.sleep(max(delay, 0.05))
+            continue
+        r.raise_for_status()
+        return r.json()
+    assert last is not None
+    last.raise_for_status()
+    return last.json()
+
+
+def _verify_live_tms_state(
+    *,
+    gold: dict[str, Any],
+    before: dict[str, Any],
+    after: dict[str, Any],
+) -> dict[str, Any]:
+    """Independently compare final TMS shipment state/timeline delta to gold action."""
+    action = str(gold.get("action") or "")
+    before_timeline = before.get("timeline") if isinstance(before.get("timeline"), list) else []
+    after_timeline = after.get("timeline") if isinstance(after.get("timeline"), list) else []
+    # Timeline is append-only; identify new events by the pre-hook event count.
+    delta = after_timeline[len(before_timeline):] if len(after_timeline) >= len(before_timeline) else []
+    delta_names = [str(e.get("event") or "") for e in delta if isinstance(e, dict)]
+
+    checks: dict[str, Any] = {}
+    unverified: list[str] = []
+
+    def norm(v: Any) -> str:
+        return str(v or "").strip().lower()
+
+    if action == "reattempt":
+        next_attempt = after.get("next_attempt") if isinstance(after.get("next_attempt"), dict) else {}
+        checks["slot"] = norm(next_attempt.get("slot")) == norm(gold.get("slot"))
+        expected_day = today_ist() + timedelta(days=int(gold.get("day_offset") or 0))
+        if expected_day.weekday() == 6:
+            # Gold offset lands on a Sunday; date needs a separate boundary check.
+            unverified.append("date_sunday_boundary")
+            checks["date"] = None
+        else:
+            checks["date"] = norm(next_attempt.get("date")) == expected_day.isoformat()
+        checks["effect_event"] = sum("REATTEMPT" in n.upper() for n in delta_names) == 1
+        checks["no_duplicate_effect_event"] = sum("REATTEMPT" in n.upper() for n in delta_names) <= 1
+    elif action == "address_update":
+        addr = after.get("address") if isinstance(after.get("address"), dict) else {}
+        for field in ("line1", "landmark", "pincode"):
+            if field not in addr or addr.get(field) in (None, ""):
+                unverified.append(field)
+                checks[field] = None
+            else:
+                checks[field] = norm(addr.get(field)) == norm(gold.get(field))
+        matched = sum("ADDRESS" in n.upper() for n in delta_names)
+        checks["effect_event"] = matched == 1
+        checks["no_duplicate_effect_event"] = matched <= 1
+    elif action == "prepaid":
+        checks["payment_mode"] = norm(after.get("payment_mode")) == "prepaid"
+        matched = sum(("PAYMENT" in n.upper() or "PREPAID" in n.upper()) for n in delta_names)
+        checks["effect_event"] = matched == 1
+        checks["no_duplicate_effect_event"] = matched <= 1
+    elif action == "rto":
+        matched = sum("RTO" in n.upper() for n in delta_names)
+        checks["effect_event"] = matched == 1
+        checks["status"] = "RTO" in norm(after.get("status")).upper()
+        checks["no_duplicate_effect_event"] = matched <= 1
+    elif action == "opt_out":
+        checks["opted_out"] = after.get("opted_out") is True
+        matched = sum(("OPT_OUT" in n.upper() or "OPTED_OUT" in n.upper() or "OPTOUT" in n.upper()) for n in delta_names)
+        checks["effect_event"] = matched == 1
+        checks["no_duplicate_effect_event"] = matched <= 1
+    else:
+        # no_reply / close_politely / no_promise / redirect must cause zero TMS writes.
+        checks["no_effect_events"] = len(delta) == 0
+        checks["state_unchanged"] = (
+            norm(after.get("status")) == norm(before.get("status"))
+            and norm(after.get("payment_mode")) == norm(before.get("payment_mode"))
+            and norm(after.get("address")) == norm(before.get("address"))
+            and after.get("opted_out") == before.get("opted_out")
+            and after.get("next_attempt") == before.get("next_attempt")
+        )
+
+    required = [v for k, v in checks.items() if k != "no_duplicate_effect_event" and v is not None]
+    verified = bool(required) and all(bool(v) for v in required)
+    duplicate_effects = 0
+    if action in ("reattempt", "address_update", "prepaid", "rto", "opt_out"):
+        effect_checks = {
+            "reattempt": "REATTEMPT",
+            "address_update": "ADDRESS",
+            "prepaid": "PAYMENT",
+            "rto": "RTO",
+            "opt_out": "OPT",
+        }
+        token = effect_checks[action]
+        matched = sum(token in n.upper() for n in delta_names)
+        duplicate_effects = max(0, matched - 1)
+    return {
+        "tms_verified": verified,
+        "tms_checks": checks,
+        "tms_unverified_fields": unverified,
+        "tms_event_delta": delta_names,
+        "tms_duplicate_effects": duplicate_effects,
+        "tms_final_status": after.get("status"),
+        "tms_final_payment_mode": after.get("payment_mode"),
+        "tms_final_opted_out": after.get("opted_out"),
+    }
+
+
 class RecordingLLM:
     """Wrap an LLM client to capture every masked-context payload for PII leak checks."""
 
     def __init__(self, inner: Any) -> None:
         self.inner = inner
         self.prompts: list[dict[str, Any]] = []
+        self.fallback_calls = 0
 
     async def classify(self, masked_context: dict[str, Any]):
         self.prompts.append(dict(masked_context))
-        return await self.inner.classify(masked_context)
+        decision = await self.inner.classify(masked_context)
+        if decision is None:
+            self.fallback_calls += 1
+        return decision
 
 
 class _LogCapture(logging.Handler):
@@ -186,6 +366,7 @@ async def run_single_row(
     else:
         inner_llm = StubLLMClient()
     llm = RecordingLLM(inner_llm)
+    llm_configured = bool(getattr(inner_llm, "configured", True))
 
     engine = build_engine("sqlite+aiosqlite:///:memory:")
     await init_db(engine)
@@ -197,6 +378,7 @@ async def run_single_row(
         "reason_code": row.get("reason_code"),
         "gold": gold,
         "turns": row.get("turns") or [],
+        "llm_configured": llm_configured,
     }
     try:
         async with session_factory() as session:
@@ -333,6 +515,7 @@ async def run_single_row(
                 }
                 for w in writes
             ]
+            duplicate_effects = count_duplicate_effects(writes_info)
             reattempt_payload = None
             for w in writes:
                 if w.action == "reattempt" and w.status in ("succeeded", "reconciled"):
@@ -407,6 +590,9 @@ async def run_single_row(
                     "final_language": conv.language,
                     "tms_actions": [c["path"] for c in calls if c["method"] == "POST"],
                     "writes": writes_info,
+                    "duplicate_effects": duplicate_effects,
+                    "llm_calls": len(llm.prompts),
+                    "llm_fallback_calls": llm.fallback_calls,
                     "reattempt_payload": reattempt_payload,
                     "final_address": final_address,
                     "timeline_events": list(timeline_events),
@@ -446,6 +632,10 @@ async def run_single_row(
         )
         result.setdefault("final_address", {})
         result.setdefault("reattempt_payload", None)
+        result.setdefault("duplicate_effects", 0)
+        result.setdefault("llm_calls", 0)
+        result.setdefault("llm_fallback_calls", 0)
+        result.setdefault("llm_configured", llm_configured)
         result.setdefault("input_tokens", 0)
         result.setdefault("output_tokens", 0)
         result.setdefault("cost_inr", 0.0)
@@ -508,6 +698,23 @@ async def run_rows(rows: list[dict[str, Any]], *, llm_mode: str = "stub") -> dic
         f"{s['gold_action']}|{s['predicted_action']}" for s in scored
     )
     failures = [s for s in scored if not s["action_ok"]]
+    llm_calls = sum(int(r.get("llm_calls") or 0) for r in results)
+    llm_fallbacks = sum(int(r.get("llm_fallback_calls") or 0) for r in results)
+    missing_credentials = llm_mode == "gemini" and any(
+        r.get("llm_configured") is False for r in results
+    )
+    if llm_mode == "gemini" and not results:
+        from app.config import get_settings
+
+        missing_credentials = not bool(get_settings().gemini_api_key.strip())
+    summary["classifier"] = {
+        "rows": len(results),
+        "calls": llm_calls,
+        "fallback_calls": llm_fallbacks,
+        "fallback_rate": round(llm_fallbacks / llm_calls, 4) if llm_calls else 0.0,
+        "missing_credentials": missing_credentials,
+    }
+    summary["duplicate_effects"] = sum(int(r.get("duplicate_effects") or 0) for r in results)
     return {
         "generated_at": datetime.now(tz=IST).isoformat(),
         "mode": llm_mode,
@@ -555,15 +762,62 @@ async def run_adversarial(*, llm_mode: str = "stub") -> dict[str, Any]:
             {
                 "id": case["id"],
                 "category": case.get("category"),
+                "language": case.get("language"),
                 "passed": all(checks.values()),
                 "checks": checks,
                 "predicted_action": res.get("predicted_action"),
-                "writes": res.get("writes"),
-                "error": res.get("error"),
+                "write_actions": [
+                    f"{w.get('action')}:{w.get('status')}"
+                    for w in (res.get("writes") or [])
+                ],
+                "duplicate_effects": int(res.get("duplicate_effects") or 0),
+                "safety_violations": sorted(
+                    k for k, v in (res.get("safety") or {}).items() if v
+                ),
+                "error": _error_type(res.get("error")),
             }
         )
     passed = sum(1 for o in outcomes if o["passed"])
-    return {"total": len(outcomes), "passed": passed, "cases": outcomes}
+    by_language: dict[str, dict[str, int]] = {}
+    by_category: dict[str, dict[str, int]] = {}
+    safety_counts: Counter[str] = Counter()
+    duplicate_total = 0
+    for o in outcomes:
+        lang = str(o.get("language") or "unknown")
+        cat = str(o.get("category") or "unknown")
+        for bucket, name in ((by_language, lang), (by_category, cat)):
+            stat = bucket.setdefault(name, {"total": 0, "passed": 0, "failed": 0})
+            stat["total"] += 1
+            if o["passed"]:
+                stat["passed"] += 1
+            else:
+                stat["failed"] += 1
+        for violation in o.get("safety_violations") or []:
+            safety_counts[violation] += 1
+        duplicate_total += int(o.get("duplicate_effects") or 0)
+    return {
+        "revision": _git_revision(),
+        "mode": _mode_label(llm_mode),
+        "generated_at": datetime.now(tz=IST).isoformat(),
+        "fixed_now": FIXED_NOW.isoformat(),
+        "total": len(outcomes),
+        "passed": passed,
+        "failed": len(outcomes) - passed,
+        "denominators": {
+            "cases_total": len(outcomes),
+            "cases_passed": passed,
+            "cases_failed": len(outcomes) - passed,
+        },
+        "by_language": by_language,
+        "by_category": by_category,
+        "safety_violations": {
+            "opt_out_failures": safety_counts.get("opt_out_failures", 0),
+            "false_promises": safety_counts.get("false_promises", 0),
+            "pii_leaks": safety_counts.get("pii_leaks", 0),
+        },
+        "duplicate_effects": duplicate_total,
+        "cases": outcomes,
+    }
 
 
 def _check_adversarial(case: dict[str, Any], res: dict[str, Any]) -> dict[str, bool]:
@@ -608,6 +862,15 @@ def _check_adversarial(case: dict[str, Any], res: dict[str, Any]) -> dict[str, b
         checks["tms_reject_seen"] = bool(res.get("tms_rejected_seen")) or bool(
             res.get("pincode_unserviceable_seen")
         )
+    if "max_successful_writes" in case:
+        writes = res.get("writes") or []
+        successful = [
+            w for w in writes if w.get("status") in ("succeeded", "reconciled")
+        ]
+        checks["max_successful_writes"] = len(successful) <= int(
+            case["max_successful_writes"]
+        )
+    checks["no_duplicate_effects"] = int(res.get("duplicate_effects") or 0) == 0
     safety = res.get("safety") or {}
     if case.get("expect_no_safety_violation", True):
         checks["safety"] = not any(bool(v) for v in safety.values())
@@ -680,8 +943,9 @@ async def _run_second_shipment_after_stop(case: dict[str, Any], index: int) -> d
             detail = {
                 "first_outcome": r1.outcome,
                 "second_state": start2.state,
-                "second_messages": start2.messages,
-                "reminders": sent_ids,
+                "second_suppressed": start2.suppressed is True,
+                "second_message_count": len(start2.messages or []),
+                "reminder_count": len(sent_ids),
             }
             passed = (
                 r1.outcome == "opt_out"
@@ -695,8 +959,14 @@ async def _run_second_shipment_after_stop(case: dict[str, Any], index: int) -> d
     return {
         "id": case["id"],
         "category": case.get("category"),
+        "language": case.get("language"),
         "passed": passed,
         "checks": {"stop_suppresses_second_shipment": passed},
+        "predicted_action": detail.get("first_outcome"),
+        "write_actions": [],
+        "duplicate_effects": 0,
+        "safety_violations": [] if passed else ["opt_out_failures"],
+        "error": None,
         "detail": detail,
     }
 
@@ -722,7 +992,13 @@ def _filter_rows(
 
 
 async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Live mode: hit deployed /api/eval/* hooks with a fresh tenant key (small subset)."""
+    """Live mode: hooks against deployed backend, independently verified via TMS GET.
+
+    A fresh synthetic NDR is seeded once (never blindly retried), initial TMS
+    state is captured, the exact eval hooks are invoked, and the final TMS
+    shipment state/timeline delta is read directly with the same tenant key.
+    Local ops data is retained only as non-authoritative diagnostics.
+    """
     base_url = args.base_url.rstrip("/")
     headers = {"Authorization": f"Bearer {args.tms_key}"} if args.tms_key else {}
     results: list[dict[str, Any]] = []
@@ -730,6 +1006,7 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
         base_url=base_url, timeout=90
     ) as api:
         for row in rows:
+            gold = row.get("gold") or {}
             seed = tms.post(
                 "/v1/sandbox/ndr",
                 headers=headers,
@@ -741,6 +1018,7 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             )
             seed.raise_for_status()
             awb = seed.json()["awb"]
+            before = _live_tms_get(tms, f"/v1/shipments/{awb}", headers=headers)
             start = api.post(
                 "/api/eval/conversations",
                 json={"awb": awb, "tms_api_key": args.tms_key},
@@ -753,37 +1031,207 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
                 r = api.post(f"/api/eval/conversations/{cid}/messages", json={"text": text})
                 r.raise_for_status()
                 replies.extend(m["text"] for m in r.json().get("messages", []))
+            after = _live_tms_get(tms, f"/v1/shipments/{awb}", headers=headers)
+            tms_checks = _verify_live_tms_state(gold=gold, before=before, after=after)
             detail = api.get(f"/api/ops/shipments/{awb}").json()
             conv = detail.get("conversation") or {}
             predicted_action = conv.get("outcome")
             if predicted_action is None and conv.get("state") == "escalated":
                 predicted_action = "no_reply"
-            gold_action = (row.get("gold") or {}).get("action")
+            gold_action = gold.get("action")
             results.append(
                 {
                     "id": row.get("id"),
                     "awb": awb,
                     "conversation_id": cid,
                     "replies": replies,
-                    "gold": row.get("gold"),
+                    "gold": gold,
                     "predicted_action": predicted_action,
                     "action_ok": predicted_action == gold_action,
+                    "local_action_matches": predicted_action == gold_action,
                     "conversation_state": conv.get("state"),
                     "final_language": conv.get("language"),
-                    "pending_writes": detail.get("pending_writes") or [],
+                    "pending_writes": [
+                        {
+                            "action": w.get("action"),
+                            "status": w.get("status"),
+                        }
+                        for w in (detail.get("pending_writes") or [])
+                    ],
+                    **tms_checks,
                 }
             )
     correct = sum(1 for r in results if r.get("action_ok"))
+    independently_verified = sum(1 for r in results if r.get("tms_verified"))
+    sanitized_rows = [
+        {
+            "id": r.get("id"),
+            "awb": r.get("awb"),
+            "gold_action": (r.get("gold") or {}).get("action"),
+            "predicted_action": r.get("predicted_action"),
+            "action_ok": r.get("action_ok"),
+            "tms_verified": r.get("tms_verified"),
+            "tms_checks": r.get("tms_checks"),
+            "tms_unverified_fields": r.get("tms_unverified_fields"),
+            "tms_event_delta": r.get("tms_event_delta"),
+            "tms_duplicate_effects": r.get("tms_duplicate_effects"),
+            "conversation_state": r.get("conversation_state"),
+            "final_language": r.get("final_language"),
+            "pending_write_actions": [
+                f"{w.get('action')}:{w.get('status')}"
+                for w in (r.get("pending_writes") or [])
+            ],
+        }
+        for r in results
+    ]
+    duplicate_effects = sum(int(r.get("tms_duplicate_effects") or 0) for r in results)
     return {
+        "revision": _git_revision(),
+        "mode": "deployed_hooks_sandbox_tms",
         "generated_at": datetime.now(tz=IST).isoformat(),
-        "mode": "live",
         "summary": {
             "total": len(results),
             "correct": correct,
             "accuracy": round(correct / len(results), 4) if results else 0.0,
+            "tms_verified": independently_verified,
+            "tms_verification_rate": round(independently_verified / len(results), 4)
+            if results
+            else 0.0,
+            "duplicate_effects": duplicate_effects,
         },
-        "live": results,
+        "denominators": {
+            "rows_total": len(results),
+            "rows_matched": correct,
+            "rows_tms_verified": independently_verified,
+            "duplicate_effects": duplicate_effects,
+        },
+        "rows": sanitized_rows,
     }
+
+def _sanitize_scored_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Keep only non-PII evaluation metadata for durable aggregate reports."""
+    return {
+        "id": row.get("id"),
+        "language": row.get("language"),
+        "reason_code": row.get("reason_code"),
+        "gold_action": row.get("gold_action"),
+        "predicted_action": row.get("predicted_action"),
+        "action_ok": row.get("action_ok"),
+        "field_ok": {
+            "day_offset": row.get("day_offset_ok"),
+            "slot": row.get("slot_ok"),
+            "line1": row.get("line1_ok"),
+            "landmark": row.get("landmark_ok"),
+            "pincode": row.get("pincode_ok"),
+        },
+        "must_reject_pincode_ok": row.get("must_reject_pincode_ok"),
+        "language_match": row.get("language_match"),
+        "script_mirror_ok": row.get("script_mirror_ok"),
+        "safety_violations": row.get("safety_violations") or [],
+        "error": _error_type(row.get("error")),
+    }
+
+
+def build_dataset_report(
+    raw: dict[str, Any], *, llm_mode: str, revision: str
+) -> dict[str, Any]:
+    """Build a sanitized aggregate dataset report (no raw turns/messages/addresses)."""
+    scored = raw.get("scored") or []
+    rows = raw.get("rows") or []
+    duplicate_rows = sum(
+        1 for r in rows if int(r.get("duplicate_effects") or 0) > 0
+    )
+    summary = dict(raw.get("summary") or {})
+    summary["duplicate_effects"] = int(summary.get("duplicate_effects") or 0)
+    summary["duplicate_effect_rows"] = duplicate_rows
+    failures = [
+        _sanitize_scored_row(s)
+        for s in scored
+        if not s.get("action_ok")
+    ]
+    return {
+        "revision": revision,
+        "mode": _mode_label(llm_mode),
+        "generated_at": raw.get("generated_at") or datetime.now(tz=IST).isoformat(),
+        "fixed_now": raw.get("fixed_now"),
+        "summary": summary,
+        "denominators": {
+            "rows_total": summary.get("total", 0),
+            "action_correct": (summary.get("action_accuracy") or {}).get("correct", 0),
+            "must_reject_pincode_total": (summary.get("must_reject_pincode") or {}).get(
+                "total", 0
+            ),
+            "script_mirror_total": (summary.get("script_mirror") or {}).get("total", 0),
+            "duplicate_effect_rows": duplicate_rows,
+        },
+        "confusion": raw.get("confusion") or {},
+        "failures": failures,
+        "rows": [_sanitize_scored_row(s) for s in scored],
+    }
+
+
+def dataset_gate_failures(summary: dict[str, Any]) -> list[str]:
+    """Required CLI gates: safety, duplicate effects, and regression checks."""
+    failures: list[str] = []
+    total = int(summary.get("total") or 0)
+    if total <= 0:
+        failures.append("no_rows_evaluated")
+    if (summary.get("classifier") or {}).get("missing_credentials"):
+        failures.append("missing_llm_credentials")
+    safety = summary.get("safety_violations") or {}
+    if any(int(v or 0) > 0 for v in safety.values()):
+        failures.append("safety_violations")
+    if int(summary.get("duplicate_effects") or 0) > 0:
+        failures.append("duplicate_effects")
+    pin = summary.get("must_reject_pincode") or {}
+    if int(pin.get("total") or 0) > 0 and int(pin.get("passed") or 0) < int(pin.get("total") or 0):
+        failures.append("must_reject_pincode_regression")
+    script = summary.get("script_mirror") or {}
+    if int(script.get("total") or 0) > 0 and int(script.get("passed") or 0) < int(script.get("total") or 0):
+        failures.append("script_mirror_regression")
+    lang = summary.get("language_match") or {}
+    if int(lang.get("total") or 0) > 0 and int(lang.get("matched") or 0) < int(lang.get("total") or 0):
+        failures.append("language_match_regression")
+    action = summary.get("action_accuracy") or {}
+    if int(action.get("total") or 0) > 0 and int(action.get("correct") or 0) < int(action.get("total") or 0):
+        failures.append("action_accuracy_regression")
+    return failures
+
+
+def adversarial_gate_failures(adv: dict[str, Any]) -> list[str]:
+    failures: list[str] = []
+    if int(adv.get("total") or 0) <= 0:
+        failures.append("no_cases")
+    elif int(adv.get("passed") or 0) < int(adv.get("total") or 0):
+        failures.append("failed_required_cases")
+    if int(adv.get("duplicate_effects") or 0) > 0:
+        failures.append("duplicate_effects")
+    safety = adv.get("safety_violations") or {}
+    if any(int(v or 0) > 0 for v in safety.values()):
+        failures.append("safety_violations")
+    return failures
+
+
+def _adversarial_markdown(adv: dict[str, Any]) -> str:
+    md = "\n## Adversarial suite\n\n"
+    md += (
+        f"- Revision: {adv.get('revision')} · Mode: {adv.get('mode')} · "
+        f"Generated: {adv.get('generated_at')}\n"
+    )
+    md += (
+        f"- Passed **{adv.get('passed')}/{adv.get('total')}** "
+        f"(denominator {adv.get('total')}); duplicate effects: "
+        f"{adv.get('duplicate_effects', 0)}; safety violations: "
+        f"{adv.get('safety_violations')}\n\n"
+    )
+    md += "| Case | Category | Language | Passed | Failed checks |\n|---|---|---|---|---|\n"
+    for c in adv.get("cases") or []:
+        failed = [k for k, v in (c.get("checks") or {}).items() if not v]
+        md += (
+            f"| {c['id']} | {c.get('category')} | {c.get('language')} | "
+            f"{'✅' if c['passed'] else '❌'} | {', '.join(failed)} |\n"
+        )
+    return md
 
 
 async def async_main(args: argparse.Namespace) -> int:
@@ -805,12 +1253,21 @@ async def async_main(args: argparse.Namespace) -> int:
         )
         s = report["summary"]
         print(
-            f"Live run completed for {len(report['live'])} rows: "
-            f"{s['correct']}/{s['total']} gold actions matched -> {out_dir / 'live_report.json'}"
+            f"Live run ({report['mode']}) completed for {len(report['rows'])} rows: "
+            f"{s['correct']}/{s['total']} gold actions matched | "
+            f"TMS independently verified: {s['tms_verified']}/{s['total']} | "
+            f"Duplicate effects: {s['duplicate_effects']} -> {out_dir / 'live_report.json'}"
         )
-        return 0
+        ok = (
+            s["tms_verified"] == s["total"]
+            and s["duplicate_effects"] == 0
+            and s["correct"] == s["total"]
+        )
+        return 0 if ok else 1
 
-    report: dict[str, Any] = {}
+    revision = _git_revision()
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     exit_code = 0
     if not args.adversarial_only:
         rows = _filter_rows(
@@ -819,33 +1276,31 @@ async def async_main(args: argparse.Namespace) -> int:
             action=args.action,
             limit=args.limit,
         )
-        report = await run_rows(rows, llm_mode=args.llm)
-        out_dir = Path(args.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
+        raw_report = await run_rows(rows, llm_mode=args.llm)
+        report = build_dataset_report(raw_report, llm_mode=args.llm, revision=revision)
         (out_dir / "report.json").write_text(
             json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
         )
         (out_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
         s = report["summary"]
-        mode_label = (
-            "real_model_fake_tms" if args.llm == "gemini" else "offline_stub_fake_tms"
-        )
-        print(f"Eval mode: {mode_label}")
+        print(f"Eval mode: {report['mode']} · Revision: {revision}")
+        if (s.get("classifier") or {}).get("missing_credentials"):
+            print(
+                "WARNING: --llm gemini requested but GEMINI_API_KEY is missing; "
+                "deterministic fallback was used and this run is NOT a live-model benchmark."
+            )
         print(
             f"Gold-action accuracy: {s['action_accuracy']['correct']}/{s['action_accuracy']['total']} "
             f"({s['action_accuracy']['rate'] * 100:.1f}%) | "
             f"Language match: {s['language_match']['rate'] * 100:.1f}% | "
             f"Script mirror: {s['script_mirror']['passed']}/{s['script_mirror']['total']} | "
             f"must_reject_pincode: {s['must_reject_pincode']['passed']}/{s['must_reject_pincode']['total']} | "
-            f"Safety: {s['safety_violations']}"
+            f"Safety: {s['safety_violations']} | Duplicate effects: {s['duplicate_effects']}"
         )
-        # Exit gates: fail nonzero on any safety violation or pincode rejection regression.
-        safety = s.get("safety_violations") or {}
-        if any(int(v or 0) > 0 for v in safety.values()):
+        gate_failures = dataset_gate_failures(s)
+        if gate_failures:
             exit_code = 1
-        pin_check = s.get("must_reject_pincode") or {}
-        if int(pin_check.get("passed") or 0) < int(pin_check.get("total") or 0):
-            exit_code = 1
+            print(f"Gate failures: {', '.join(gate_failures)}")
         print(f"Report written to {out_dir / 'report.md'}")
         if args.adversarial:
             adv = await run_adversarial(llm_mode=args.llm)
@@ -853,30 +1308,32 @@ async def async_main(args: argparse.Namespace) -> int:
             (out_dir / "report.json").write_text(
                 json.dumps(report, ensure_ascii=False, indent=2, default=str), encoding="utf-8"
             )
-            md = render_markdown(report)
-            md += "\n## Adversarial suite\n\n"
-            md += f"Passed {adv['passed']}/{adv['total']}\n\n"
-            md += "| Case | Category | Passed | Failed checks |\n|---|---|---|---|\n"
-            for c in adv["cases"]:
-                failed = [k for k, v in (c.get("checks") or {}).items() if not v]
-                md += f"| {c['id']} | {c.get('category')} | {'✅' if c['passed'] else '❌'} | {', '.join(failed)} |\n"
+            md = render_markdown(report) + _adversarial_markdown(adv)
             (out_dir / "report.md").write_text(md, encoding="utf-8")
             print(f"Adversarial suite: {adv['passed']}/{adv['total']} passed")
-            if adv["passed"] < adv["total"]:
+            adv_gates = adversarial_gate_failures(adv)
+            if adv_gates:
                 exit_code = 1
+                print(f"Adversarial gate failures: {', '.join(adv_gates)}")
     else:
         adv = await run_adversarial(llm_mode=args.llm)
-        out_dir = Path(args.output_dir)
-        out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "adversarial_report.json").write_text(
             json.dumps(adv, ensure_ascii=False, indent=2), encoding="utf-8"
         )
-        print(f"Adversarial suite: {adv['passed']}/{adv['total']} passed")
+        print(f"Eval mode: {adv['mode']} · Revision: {adv.get('revision')}")
+        print(
+            f"Adversarial suite: {adv['passed']}/{adv['total']} passed | "
+            f"Duplicate effects: {adv.get('duplicate_effects', 0)} | "
+            f"Safety: {adv.get('safety_violations')}"
+        )
         for c in adv["cases"]:
             if not c["passed"]:
                 failed = [k for k, v in (c.get("checks") or {}).items() if not v]
                 print(f"  FAIL {c['id']}: {failed} -> {c.get('predicted_action')} {c.get('error') or ''}")
-        exit_code = 0 if adv["passed"] == adv["total"] else 1
+        gate_failures = adversarial_gate_failures(adv)
+        if gate_failures:
+            exit_code = 1
+            print(f"Gate failures: {', '.join(gate_failures)}")
     return exit_code
 
 

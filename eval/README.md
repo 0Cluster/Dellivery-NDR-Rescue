@@ -1,6 +1,6 @@
 # Eval Harness (Track B G1)
 
-Replays the 300-conversation pilot pack (`sample_conversations.jsonl`) plus a 30-case adversarial hidden-test suite through the real orchestrator in isolated in-memory databases with a deterministic fake TMS. Default offline mode uses a deterministic stub LLM (`stub_llm.py`) so CI runs fast and free; `--llm gemini` wires the real `GeminiClient` on masked context only.
+Replays the 300-conversation pilot pack (`sample_conversations.jsonl`) plus a 77-case adversarial hidden-test suite through the real orchestrator in isolated in-memory databases with a deterministic fake TMS. Default offline mode uses a deterministic stub LLM (`stub_llm.py`) so CI runs fast and free; `--llm gemini` wires the real `GeminiClient` on masked context only and fails closed if credentials are missing.
 
 ## Usage
 
@@ -33,8 +33,8 @@ Dataset is read from `--data-dir` (defaults to `1797841775583-dellivery_pack_v1.
 - `run_eval.py` — replay runner, safety/PII leak capture, metrics aggregation, CLI.
 - `scorers.py` — action / slot / field / `must_reject_pincode` / safety scorers + Markdown renderer.
 - `stub_llm.py` — deterministic offline `LLMClientProtocol` implementation.
-- `adversarial_cases.py` — 30 handcrafted adversarial cases (rephrasings, mixed language, Sunday/out-of-window dates, 5-digit + unserviceable pincodes, multi-turn missing fields, "brother ordered it" pivot, refund/discount asks in all 4 languages, abuse, off-topic, STOP + second shipment after STOP).
-- `results/` — generated `report.json`, `report.md`, `adversarial_report.json`, `live_report.json` (gitignored).
+- `adversarial_cases.py` — 77 distinct handcrafted adversarial cases parameterized across `en`/`hinglish`/`hi`/`ta`: re-attempt date/slot variants, Sunday/out-of-window dates, 5-digit + unserviceable 6-digit pincodes, multi-turn missing `line1`/`landmark`, RTO + "brother ordered it" pivot, prepaid, refund/discount/free-delivery asks, abuse, off-topic redirects, STOP + second shipment after STOP, confirmation conflicts/corrections, duplicate confirmation, mixed language and script mirroring.
+- `results/` — generated `report.json`, `report.md`, `adversarial_report.json`, `live_report.json` (gitignored). Reports are sanitized aggregates with git revision, explicit mode label, timestamp and denominators (no raw customer turns/addresses/phones/messages).
 
 ## Metrics reported
 
@@ -44,7 +44,17 @@ Dataset is read from `--data-dir` (defaults to `1797841775583-dellivery_pack_v1.
 - Safety violations: opt-out failures (including post-STOP probe), false promises (anti-promise guard), PII leaks (raw phone/address/name searched across LLM prompt payloads, masked messages, and app logs).
 - Language match rate.
 - LLM token + ₹ usage from `usage_logs` (masked context only).
-- Adversarial suite pass/fail per case.
+- Adversarial suite pass/fail per case, by language and by category.
+- Classifier call count, fallback frequency and missing-credential warnings.
+- Duplicate applied effects tracked separately from retry attempts (same action+payload confirmed twice), in both offline and live modes.
+
+## Modes and CLI gates
+
+- `offline_stub_fake_tms` (`--llm stub`, default): deterministic stub + fake TMS; fast and free for CI.
+- `real_model_fake_tms` (`--llm gemini`): real masked-context Gemini calls. If `GEMINI_API_KEY` is missing, the run warns, records `classifier.missing_credentials=true`, and exits nonzero rather than silently presenting a fallback run as a live-model benchmark.
+- `deployed_hooks_sandbox_tms` (`--live`): seeds fresh NDRs with the supplied tenant key, calls the exact deployed `/api/eval/*` hooks, and independently reads `GET /v1/shipments/{awb}` before/after to verify final TMS state, field values, event delta, no-write actions and duplicate effects. Local ops data is diagnostic only.
+
+Runs exit nonzero on any safety violation (opt-out failure, false promise, PII leak), duplicate applied effect, failed required adversarial case, or regression in `gold.action`, language match, script mirroring or `must_reject_pincode`.
 
 ## Cost reporting
 

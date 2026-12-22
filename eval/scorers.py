@@ -223,6 +223,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append("# Eval Harness Report (Track B G1)")
     lines.append("")
     lines.append(f"- Generated: {report.get('generated_at')}")
+    lines.append(f"- Revision: {report.get('revision', 'unknown')}")
     lines.append(f"- Mode: {report.get('mode')} · Rows: {agg['total']}")
     lines.append(
         f"- **Overall `gold.action` accuracy:** {agg['action_accuracy']['correct']}/"
@@ -242,6 +243,17 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- **Safety violations:** opt-out failures {sv['opt_out_failures']} · "
         f"false promises {sv['false_promises']} · PII leaks {sv['pii_leaks']}"
     )
+    lines.append(
+        f"- **Duplicate applied effects:** {int(agg.get('duplicate_effects') or 0)} "
+        f"(rows affected: {int(agg.get('duplicate_effect_rows') or 0)})"
+    )
+    clf = agg.get("classifier") or {}
+    if clf:
+        lines.append(
+            f"- **LLM calls / fallbacks:** {clf.get('calls', 0)} calls · "
+            f"{clf.get('fallback_calls', 0)} fallbacks "
+            f"({_pct(clf.get('fallback_rate'))})"
+        )
     sm = agg.get("script_mirror") or {}
     if sm:
         lines.append(

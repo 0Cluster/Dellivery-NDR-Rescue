@@ -739,3 +739,33 @@ async def test_r19_reply_after_reminder_prevents_no_reply_escalation(
     await db_session.refresh(c)
     assert c.state == "confirming"
     assert c.outcome is None
+
+
+async def test_r28_llm_unavailable_falls_back_without_speculative_write(
+    db_session: AsyncSession, crypto_box: CryptoBox, recording_none_llm
+):
+    shipment = _make_shipment("DLV_R28", "NDR_R28", crypto=crypto_box)
+    db_session.add(shipment)
+    await db_session.commit()
+
+    start = await start_conversation(db_session, shipment, tms_api_key="k1", crypto=crypto_box)
+    conv = await db_session.get(Conversation, start.conversation_id)
+    assert conv is not None
+
+    async with _ok_tms() as tms:
+        res = await handle_customer_message(
+            db_session,
+            conv,
+            shipment,
+            "Please deliver tomorrow morning",
+            tms_client=tms,
+            api_key="k1",
+            llm_client=recording_none_llm,
+            crypto=crypto_box,
+        )
+    # Classifier was consulted with masked context but returned None; the safe
+    # deterministic fallback must not write anything or falsely resolve the action.
+    assert len(recording_none_llm.contexts) == 1
+    assert res.state in ("open", "confirming", "collecting_address")
+    assert res.write_result is None
+    assert (await db_session.execute(select(PendingWrite))).scalars().all() == []
