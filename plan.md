@@ -451,7 +451,7 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
   - English input → English reply.
 - [x] Add automated Unicode script-ratio assertions in `eval/run_eval.py` (Devanagari `U+0900–U+097F`, Tamil `U+0B80–U+0BFF`) to catch silent regressions to English/Roman script.
 - [x] Manually review 10+ generated Hindi and Tamil multi-turn transcripts (including `address_update`, `must_reject_pincode`, `no_promise`, `rto`, `close_politely`) for natural phrasing, polite register, and zero hallucinated promises.
-- [ ] Confirm WhatsApp web chat and `/ops` console render Devanagari & Tamil fonts cleanly.
+- [x] Confirm WhatsApp web chat and `/ops` console render Devanagari & Tamil fonts cleanly.
 
 ### Bonus 3: Outbound Voice Call for Non-Responders (Last Priority)
 *(Highest implementation risk — start only after Track A, Track B, Bonus 1, and Bonus 2 are green.)*
