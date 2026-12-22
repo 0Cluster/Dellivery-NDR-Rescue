@@ -106,27 +106,29 @@ export default function OpsKpiBar({ metrics }: { metrics: OpsMetrics | null }) {
   ];
 
   return (
-    <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-8">
+    <section className="no-scrollbar -mx-3 flex snap-x snap-mandatory gap-2.5 overflow-x-auto px-3 pb-1 sm:mx-0 sm:grid sm:grid-cols-4 sm:overflow-visible sm:px-0 sm:pb-0 xl:grid-cols-8">
       {cards.map((c) => {
         const Icon = c.icon;
         return (
           <div
             key={c.label}
             title={c.tooltip}
-            className="flex flex-col justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-sm"
+            className="flex w-[47vw] max-w-[190px] shrink-0 snap-start flex-col justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm sm:w-auto sm:max-w-none sm:px-3.5"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="truncate text-[11px] font-medium text-slate-500">
                 {c.label}
               </span>
-              <span className={`rounded-md p-1 ${c.accent}`}>
+              <span className={`shrink-0 rounded-md p-1 ${c.accent}`}>
                 <Icon className="h-3.5 w-3.5" />
               </span>
             </div>
-            <div className="mt-1.5 text-xl font-bold tracking-tight text-slate-900">
+            <div className="mt-1.5 text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
               {c.value}
             </div>
-            <div className="mt-0.5 truncate text-[10px] text-slate-500">{c.sub}</div>
+            <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-500 sm:truncate sm:text-[10px]">
+              {c.sub}
+            </div>
           </div>
         );
       })}

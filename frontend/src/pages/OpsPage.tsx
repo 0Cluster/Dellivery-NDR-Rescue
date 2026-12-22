@@ -4,6 +4,7 @@ import {
   PauseCircle,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -29,12 +30,15 @@ import {
 import OpsDetailPane from "../components/OpsDetailPane";
 import OpsKpiBar from "../components/OpsKpiBar";
 import BrandConfigPanel from "../components/BrandConfigPanel";
+import MobileSheet from "../components/MobileSheet";
 
 const POLL_MS = 6000;
 const SCROLL_PAUSE_MS = 4000;
 
 export default function OpsPage() {
   const [activeTab, setActiveTab] = useState<"queue" | "brands">("queue");
+  const [showFilters, setShowFilters] = useState(false);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [metrics, setMetrics] = useState<OpsMetrics | null>(null);
   const [items, setItems] = useState<ShipmentListItem[]>([]);
   const [facets, setFacets] = useState<{
@@ -178,6 +182,7 @@ export default function OpsPage() {
   const selectShipment = async (awb: string) => {
     setSelectedAwb(awb);
     selectedAwbRef.current = awb;
+    setMobileDetailOpen(true);
     setDetailLoading(true);
     try {
       const d = await api.getOpsShipmentDetail(awb);
@@ -234,30 +239,47 @@ export default function OpsPage() {
   };
 
   const hasActiveFilters = Object.values(filters).some(Boolean);
+  const activeFilterCount = [
+    filters.reason_code,
+    filters.brand,
+    filters.language,
+    filters.status,
+    filters.needs_attention,
+    filters.escalated,
+    filters.opted_out,
+  ].filter(Boolean).length;
 
   return (
-    <div className="flex h-full flex-col bg-slate-100">
+    <div className="flex h-dvh flex-col bg-slate-100 lg:h-full">
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-3 shadow-sm">
-        <div className="flex items-center gap-3">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-wa-header text-sm font-bold text-white shadow-sm">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 shadow-sm sm:gap-3 sm:px-5 sm:py-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-none sm:gap-3">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-wa-header text-sm font-bold text-white shadow-sm">
             D
           </div>
-          <div>
-            <h1 className="text-base font-bold leading-tight text-slate-900">
-              Dellivery NDR Rescue — Ops Console
+          <div className="min-w-0">
+            <h1 className="truncate text-sm font-bold leading-tight text-slate-900 sm:text-base">
+              <span className="sm:hidden">Dellivery NDR Ops</span>
+              <span className="hidden sm:inline">Dellivery NDR Rescue — Ops Console</span>
             </h1>
-            <p className="text-[11px] text-slate-500">
+            <p className="hidden text-[11px] text-slate-500 sm:block">
               Gurugram NDR Desk • Live queue polling every 6s
             </p>
           </div>
         </div>
 
-        <nav className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+        <nav
+          className={`order-3 w-full items-center gap-1 rounded-lg bg-slate-100 p-1 sm:order-none sm:w-auto ${
+            mobileDetailOpen ? "hidden lg:flex" : "flex"
+          }`}
+        >
           <button
             type="button"
-            onClick={() => setActiveTab("queue")}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            onClick={() => {
+              setActiveTab("queue");
+              setShowFilters(false);
+            }}
+            className={`min-h-10 flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:min-h-0 sm:flex-none ${
               activeTab === "queue"
                 ? "bg-white text-slate-900 shadow-sm"
                 : "text-slate-500 hover:text-slate-800"
@@ -267,8 +289,12 @@ export default function OpsPage() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("brands")}
-            className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+            onClick={() => {
+              setActiveTab("brands");
+              setMobileDetailOpen(false);
+              setShowFilters(false);
+            }}
+            className={`min-h-10 flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition sm:min-h-0 sm:flex-none ${
               activeTab === "brands"
                 ? "bg-white text-slate-900 shadow-sm"
                 : "text-slate-500 hover:text-slate-800"
@@ -278,16 +304,22 @@ export default function OpsPage() {
           </button>
         </nav>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2">
           {isPaused ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
+            <span className="inline-flex min-h-9 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-800">
               <PauseCircle className="h-3.5 w-3.5" />
-              Auto-sync paused ({inputFocused ? "typing" : "scrolling"})
+              <span className="hidden sm:inline">
+                Auto-sync paused ({inputFocused ? "typing" : "scrolling"})
+              </span>
+              <span className="sm:hidden">Paused</span>
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+            <span className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              Live • synced {formatRelativeSeconds(lastSyncedAt, nowMs)}
+              <span className="hidden sm:inline">
+                Live • synced {formatRelativeSeconds(lastSyncedAt, nowMs)}
+              </span>
+              <span className="sm:hidden">Live</span>
             </span>
           )}
 
@@ -295,16 +327,21 @@ export default function OpsPage() {
             type="button"
             onClick={() => void refreshAll()}
             disabled={syncing}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60"
+            aria-label="Refresh queue"
+            className="inline-flex h-10 w-10 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-60 sm:h-auto sm:w-auto sm:px-3 sm:py-1.5"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-            Refresh
+            <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+      <main
+        className={`flex min-h-0 flex-1 flex-col gap-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:gap-3 sm:p-4 ${
+          mobileDetailOpen ? "p-2" : "p-3"
+        }`}
+      >
         {loadError && (
           <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
             {loadError}
@@ -314,151 +351,185 @@ export default function OpsPage() {
         {activeTab === "queue" ? (
           <>
             {/* KPI Bar */}
-            <OpsKpiBar metrics={metrics} />
+            <div
+              className={`shrink-0 ${
+                mobileDetailOpen ? "hidden lg:block" : ""
+              }`}
+            >
+              <OpsKpiBar metrics={metrics} />
+            </div>
 
             {/* Filter Bar */}
-            <section className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-sm">
-          <div className="relative min-w-[180px] flex-1 sm:max-w-[240px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={filters.q ?? ""}
-              onChange={(e) => updateFilters((f) => ({ ...f, q: e.target.value }))}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              placeholder="Search AWB or NDR ID…"
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white"
-            />
-          </div>
-
-          <select
-            value={filters.reason_code ?? ""}
-            onChange={(e) => updateFilters((f) => ({ ...f, reason_code: e.target.value }))}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
-          >
-            <option value="">All Reasons</option>
-            {facets.reason_codes.map((r) => (
-              <option key={r} value={r}>
-                {humanizeCode(r)}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filters.brand ?? ""}
-            onChange={(e) => updateFilters((f) => ({ ...f, brand: e.target.value }))}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
-          >
-            <option value="">All Brands</option>
-            {facets.brands.map((b) => (
-              <option key={b} value={b}>
-                {b}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={filters.language ?? ""}
-            onChange={(e) => updateFilters((f) => ({ ...f, language: e.target.value }))}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
-          >
-            <option value="">All Languages</option>
-            <option value="en">English (EN)</option>
-            <option value="hinglish">Hinglish</option>
-            <option value="hi">Hindi (हिन्दी)</option>
-            <option value="ta">Tamil (தமிழ்)</option>
-          </select>
-
-          <select
-            value={filters.status ?? ""}
-            onChange={(e) => updateFilters((f) => ({ ...f, status: e.target.value }))}
-            onFocus={() => setInputFocused(true)}
-            onBlur={() => setInputFocused(false)}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
-          >
-            <option value="">All Statuses</option>
-            <option value="open">Open</option>
-            <option value="reattempt_scheduled">Re-attempt Scheduled</option>
-            <option value="address_updated">Address Updated</option>
-            <option value="prepaid_requested">Prepaid</option>
-            <option value="rto_confirmed">RTO Confirmed</option>
-            <option value="opted_out">Opted Out</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={() =>
-              updateFilters((f) => ({
-                ...f,
-                needs_attention: f.needs_attention === "true" ? "" : "true",
-              }))
-            }
-            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              filters.needs_attention === "true"
-                ? "border-violet-300 bg-violet-50 text-violet-800"
-                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Needs Attention
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              updateFilters((f) => ({
-                ...f,
-                escalated: f.escalated === "true" ? "" : "true",
-              }))
-            }
-            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              filters.escalated === "true"
-                ? "border-rose-300 bg-rose-50 text-rose-700"
-                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Escalated Only
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              updateFilters((f) => ({
-                ...f,
-                opted_out: f.opted_out === "true" ? "" : "true",
-              }))
-            }
-            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
-              filters.opted_out === "true"
-                ? "border-amber-300 bg-amber-50 text-amber-800"
-                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-            }`}
-          >
-            Opted Out
-          </button>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={() => updateFilters(() => ({}))}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            <section
+              className={`${
+                mobileDetailOpen ? "hidden lg:flex" : "flex"
+              } shrink-0 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-2 shadow-sm sm:px-3 sm:py-2.5`}
             >
-              <X className="h-3.5 w-3.5" />
-              Clear
-            </button>
-          )}
-        </section>
+              <div className="relative min-w-0 flex-1 lg:min-w-[180px] lg:max-w-[240px]">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={filters.q ?? ""}
+                  onChange={(e) => updateFilters((f) => ({ ...f, q: e.target.value }))}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  placeholder="Search AWB or NDR ID…"
+                  className="min-h-11 w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pl-8 pr-2.5 text-base text-slate-900 placeholder-slate-400 outline-none focus:border-teal-500 focus:bg-white sm:min-h-0 sm:py-1.5 sm:text-xs"
+                />
+              </div>
+
+              <div className="hidden min-w-0 flex-1 flex-wrap items-center gap-2 lg:flex">
+                <select
+                  value={filters.reason_code ?? ""}
+                  onChange={(e) => updateFilters((f) => ({ ...f, reason_code: e.target.value }))}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                >
+                  <option value="">All Reasons</option>
+                  {facets.reason_codes.map((r) => (
+                    <option key={r} value={r}>
+                      {humanizeCode(r)}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={filters.brand ?? ""}
+                  onChange={(e) => updateFilters((f) => ({ ...f, brand: e.target.value }))}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                >
+                  <option value="">All Brands</option>
+                  {facets.brands.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={filters.language ?? ""}
+                  onChange={(e) => updateFilters((f) => ({ ...f, language: e.target.value }))}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                >
+                  <option value="">All Languages</option>
+                  <option value="en">English (EN)</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="hi">Hindi (हिन्दी)</option>
+                  <option value="ta">Tamil (தமிழ்)</option>
+                </select>
+
+                <select
+                  value={filters.status ?? ""}
+                  onChange={(e) => updateFilters((f) => ({ ...f, status: e.target.value }))}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
+                >
+                  <option value="">All Statuses</option>
+                  <option value="open">Open</option>
+                  <option value="reattempt_scheduled">Re-attempt Scheduled</option>
+                  <option value="address_updated">Address Updated</option>
+                  <option value="prepaid_requested">Prepaid</option>
+                  <option value="rto_confirmed">RTO Confirmed</option>
+                  <option value="opted_out">Opted Out</option>
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateFilters((f) => ({
+                      ...f,
+                      needs_attention: f.needs_attention === "true" ? "" : "true",
+                    }))
+                  }
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    filters.needs_attention === "true"
+                      ? "border-violet-300 bg-violet-50 text-violet-800"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Needs Attention
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateFilters((f) => ({
+                      ...f,
+                      escalated: f.escalated === "true" ? "" : "true",
+                    }))
+                  }
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    filters.escalated === "true"
+                      ? "border-rose-300 bg-rose-50 text-rose-700"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Escalated Only
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateFilters((f) => ({
+                      ...f,
+                      opted_out: f.opted_out === "true" ? "" : "true",
+                    }))
+                  }
+                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+                    filters.opted_out === "true"
+                      ? "border-amber-300 bg-amber-50 text-amber-800"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  Opted Out
+                </button>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={() => updateFilters(() => ({}))}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowFilters(true)}
+                className={`inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition active:bg-slate-100 lg:hidden ${
+                  activeFilterCount > 0
+                    ? "border-teal-300 bg-teal-50 text-teal-800"
+                    : "border-slate-200 bg-white text-slate-700"
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                Filters
+                {activeFilterCount > 0 && (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-bold text-white">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+            </section>
 
         {/* Split-Pane Queue + Detail */}
         <section className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
           {/* Queue */}
-          <div className="flex min-h-[280px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-4 lg:min-h-0">
-            <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
+          <div
+            className={`${
+              mobileDetailOpen ? "hidden" : "flex"
+            } min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm lg:col-span-4 lg:flex`}
+          >
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-3.5 py-2.5">
               <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                 NDR Queue
               </span>
@@ -471,7 +542,7 @@ export default function OpsPage() {
 
             <div
               onScroll={markScrollActivity}
-              className="thin-scroll flex-1 divide-y divide-slate-100 overflow-y-auto"
+              className="thin-scroll min-h-0 flex-1 divide-y divide-slate-100 overflow-y-auto overscroll-contain"
             >
               {items.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-400">
@@ -485,7 +556,8 @@ export default function OpsPage() {
                       key={item.awb}
                       type="button"
                       onClick={() => void selectShipment(item.awb)}
-                      className={`w-full px-3.5 py-3 text-left transition ${
+                      aria-current={active ? "true" : undefined}
+                      className={`min-h-[76px] w-full px-3.5 py-3.5 text-left transition active:bg-teal-50/70 ${
                         active
                           ? "border-l-4 border-l-wa-header bg-teal-50/50"
                           : "border-l-4 border-l-transparent hover:bg-slate-50"
@@ -542,7 +614,7 @@ export default function OpsPage() {
                   type="button"
                   disabled={cursorStack.length <= 1 || syncing}
                   onClick={() => setCursorStack((s) => (s.length > 1 ? s.slice(0, -1) : s))}
-                  className="rounded border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  className="min-h-10 rounded-lg border border-slate-200 bg-white px-3 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-0 sm:px-2 sm:py-1"
                 >
                   Previous
                 </button>
@@ -557,7 +629,7 @@ export default function OpsPage() {
                       setCursorStack((s) => [...s, pageMeta.next_cursor]);
                     }
                   }}
-                  className="rounded border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  className="min-h-10 rounded-lg border border-slate-200 bg-white px-3 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 sm:min-h-0 sm:px-2 sm:py-1"
                 >
                   Next
                 </button>
@@ -566,10 +638,15 @@ export default function OpsPage() {
           </div>
 
           {/* Detail Pane */}
-          <div className="min-h-0 lg:col-span-8">
+          <div
+            className={`${
+              mobileDetailOpen ? "flex" : "hidden"
+            } min-h-0 min-w-0 flex-1 flex-col lg:col-span-8 lg:flex`}
+          >
             <OpsDetailPane
               detail={detail}
               loading={detailLoading}
+              onBackToQueue={() => setMobileDetailOpen(false)}
               onToggleTakeover={handleToggleTakeover}
               onSendOpsMessage={handleSendOpsMessage}
               onResolve={handleResolve}
@@ -586,6 +663,177 @@ export default function OpsPage() {
           <BrandConfigPanel />
         )}
       </main>
+
+      <MobileSheet
+        open={showFilters}
+        onClose={() => setShowFilters(false)}
+        title="Filter queue"
+        description={`${pageMeta.total_matching} matching NDR${pageMeta.total_matching === 1 ? "" : "s"}`}
+        footer={
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => updateFilters(() => ({}))}
+              disabled={!hasActiveFilters}
+              className="min-h-11 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 active:bg-slate-50 disabled:opacity-40"
+            >
+              Clear all
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFilters(false)}
+              className="min-h-11 flex-1 rounded-lg bg-wa-header px-3 text-sm font-semibold text-white active:opacity-95"
+            >
+              Show results
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-3">
+            <label className="text-xs font-semibold text-slate-600">
+              Reason
+              <select
+                value={filters.reason_code ?? ""}
+                onChange={(e) =>
+                  updateFilters((f) => ({ ...f, reason_code: e.target.value }))
+                }
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-700 outline-none focus:border-teal-500"
+              >
+                <option value="">All Reasons</option>
+                {facets.reason_codes.map((r) => (
+                  <option key={r} value={r}>
+                    {humanizeCode(r)}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs font-semibold text-slate-600">
+              Brand
+              <select
+                value={filters.brand ?? ""}
+                onChange={(e) => updateFilters((f) => ({ ...f, brand: e.target.value }))}
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-700 outline-none focus:border-teal-500"
+              >
+                <option value="">All Brands</option>
+                {facets.brands.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="grid grid-cols-2 gap-3">
+              <label className="text-xs font-semibold text-slate-600">
+                Language
+                <select
+                  value={filters.language ?? ""}
+                  onChange={(e) =>
+                    updateFilters((f) => ({ ...f, language: e.target.value }))
+                  }
+                  className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base text-slate-700 outline-none focus:border-teal-500"
+                >
+                  <option value="">All</option>
+                  <option value="en">English</option>
+                  <option value="hinglish">Hinglish</option>
+                  <option value="hi">Hindi</option>
+                  <option value="ta">Tamil</option>
+                </select>
+              </label>
+
+              <label className="text-xs font-semibold text-slate-600">
+                Status
+                <select
+                  value={filters.status ?? ""}
+                  onChange={(e) =>
+                    updateFilters((f) => ({ ...f, status: e.target.value }))
+                  }
+                  className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base text-slate-700 outline-none focus:border-teal-500"
+                >
+                  <option value="">All</option>
+                  <option value="open">Open</option>
+                  <option value="reattempt_scheduled">Re-attempt</option>
+                  <option value="address_updated">Address Updated</option>
+                  <option value="prepaid_requested">Prepaid</option>
+                  <option value="rto_confirmed">RTO Confirmed</option>
+                  <option value="opted_out">Opted Out</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div>
+            <span className="text-xs font-semibold text-slate-600">Quick filters</span>
+            <div className="mt-1.5 grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilters((f) => ({
+                    ...f,
+                    needs_attention: f.needs_attention === "true" ? "" : "true",
+                  }))
+                }
+                className={`flex min-h-11 items-center justify-between rounded-lg border px-3 text-sm font-medium transition ${
+                  filters.needs_attention === "true"
+                    ? "border-violet-300 bg-violet-50 text-violet-800"
+                    : "border-slate-200 bg-white text-slate-600"
+                }`}
+              >
+                Needs Attention
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    filters.needs_attention === "true" ? "bg-violet-600" : "bg-slate-300"
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilters((f) => ({
+                    ...f,
+                    escalated: f.escalated === "true" ? "" : "true",
+                  }))
+                }
+                className={`flex min-h-11 items-center justify-between rounded-lg border px-3 text-sm font-medium transition ${
+                  filters.escalated === "true"
+                    ? "border-rose-300 bg-rose-50 text-rose-700"
+                    : "border-slate-200 bg-white text-slate-600"
+                }`}
+              >
+                Escalated Only
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    filters.escalated === "true" ? "bg-rose-600" : "bg-slate-300"
+                  }`}
+                />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateFilters((f) => ({
+                    ...f,
+                    opted_out: f.opted_out === "true" ? "" : "true",
+                  }))
+                }
+                className={`flex min-h-11 items-center justify-between rounded-lg border px-3 text-sm font-medium transition ${
+                  filters.opted_out === "true"
+                    ? "border-amber-300 bg-amber-50 text-amber-800"
+                    : "border-slate-200 bg-white text-slate-600"
+                }`}
+              >
+                Opted Out
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    filters.opted_out === "true" ? "bg-amber-600" : "bg-slate-300"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        </div>
+      </MobileSheet>
     </div>
   );
 }

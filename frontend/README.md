@@ -1,8 +1,8 @@
 # Dellivery NDR Rescue — Frontend
 
 React + Vite + TypeScript + Tailwind CSS app powering:
-- **`/ops`** — Live Gurugram ops console (6s polling paused on input focus/scroll, filters, KPI bar, split-pane transcript with Ops vs Masked-to-LLM toggle, human takeover + manual ops reply, per-shipment timeline, manual retry for escalated writes).
-- **`/chat/:awb`** — Mobile-friendly WhatsApp-style customer web chat (5s polling, IST timestamps, opt-out & specialist banners).
+- **`/ops`** — Live Gurugram ops console (6s polling paused on input focus/scroll, filters, KPI bar, split-pane transcript with Ops vs Masked-to-LLM toggle, human takeover + manual ops reply, per-shipment timeline, manual retry for escalated writes). Responsive below `lg`: master-detail queue/detail flow, bottom-sheet filters and shipment actions, mobile Chat/Timeline/Writes/Voice tabs, horizontal snap KPI strip, and mobile Brand Config master-detail.
+- **`/chat/:awb`** — Mobile-friendly WhatsApp-style customer web chat (5s polling, IST timestamps, opt-out & specialist banners, `100dvh` layout with safe-area composer).
 
 *(For seeding test NDRs during local development, use `scripts/seed_sandbox_ndr.py`.)*
 

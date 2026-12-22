@@ -112,7 +112,7 @@ export default function ChatPage() {
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#e5ddd5] p-6">
+      <div className="flex h-dvh items-center justify-center bg-[#e5ddd5] p-6">
         <div className="flex flex-col items-center gap-3 rounded-2xl bg-white px-8 py-6 shadow-md">
           <div className="h-7 w-7 animate-spin rounded-full border-2 border-wa-header border-t-transparent" />
           <p className="text-sm text-slate-600">Opening delivery chat…</p>
@@ -123,7 +123,7 @@ export default function ChatPage() {
 
   if (notFound && !chat) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#e5ddd5] p-6">
+      <div className="flex h-dvh items-center justify-center bg-[#e5ddd5] p-6">
         <div className="max-w-sm rounded-2xl bg-white p-6 text-center shadow-md">
           <Package className="mx-auto mb-3 h-10 w-10 text-slate-400" />
           <h1 className="text-base font-semibold text-slate-900">Shipment not found</h1>
@@ -139,10 +139,13 @@ export default function ChatPage() {
   const humanTakeover = Boolean(chat?.human_takeover);
 
   return (
-    <div className="flex h-full w-full justify-center bg-[#d1d7db] sm:py-4">
+    <div className="flex h-dvh w-full justify-center bg-[#d1d7db] sm:py-4">
       <div className="flex h-full w-full max-w-md flex-col overflow-hidden bg-white shadow-2xl sm:rounded-2xl">
         {/* WhatsApp-style header */}
-        <header className="flex items-center gap-3 bg-wa-header px-4 py-3 text-white shadow-sm">
+        <header
+          className="flex shrink-0 items-center gap-3 bg-wa-header px-3 py-3 text-white shadow-sm sm:px-4"
+          style={{ paddingTop: "max(0.75rem, env(safe-area-inset-top))" }}
+        >
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-semibold">
             {(chat?.brand ?? "D").slice(0, 1).toUpperCase()}
           </div>
@@ -181,7 +184,7 @@ export default function ChatPage() {
         )}
 
         {/* Messages area */}
-        <main className="wa-wallpaper thin-scroll flex-1 overflow-y-auto px-3 py-4">
+        <main className="wa-wallpaper thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:py-4">
           <div className="mx-auto mb-3 max-w-[85%] rounded-lg bg-[#fff8dc] px-3 py-1.5 text-center text-[11px] text-[#54656f] shadow-sm">
             Reply <span className="font-semibold">STOP</span> anytime to opt out permanently from automated delivery messages.
           </div>
@@ -262,7 +265,10 @@ export default function ChatPage() {
         )}
 
         {/* Composer */}
-        <footer className="border-t border-slate-200 bg-[#f0f2f5] px-2.5 py-2">
+        <footer
+          className="shrink-0 border-t border-slate-200 bg-[#f0f2f5] px-2.5 py-2"
+          style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+        >
           {optedOut ? (
             <div className="py-2 text-center text-xs text-slate-500">
               Messaging is disabled because you opted out.
@@ -276,13 +282,13 @@ export default function ChatPage() {
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder="Type a message…"
                 disabled={sending}
-                className="flex-1 rounded-full bg-white px-4 py-2.5 text-[14px] text-slate-900 placeholder-slate-400 shadow-sm outline-none ring-1 ring-slate-200 focus:ring-2 focus:ring-wa-header/40 disabled:opacity-60"
+                className="min-h-11 min-w-0 flex-1 rounded-full bg-white px-4 py-2.5 text-base text-slate-900 placeholder-slate-400 shadow-sm outline-none ring-1 ring-slate-200 focus:ring-2 focus:ring-wa-header/40 disabled:opacity-60 sm:text-sm"
               />
               <button
                 type="submit"
                 disabled={sending || !draft.trim()}
                 aria-label="Send message"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-wa-header text-white shadow-sm transition hover:bg-wa-dark disabled:cursor-not-allowed disabled:bg-slate-300"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-wa-header text-white shadow-sm transition hover:bg-wa-dark disabled:cursor-not-allowed disabled:bg-slate-300"
               >
                 <Send className="h-4 w-4" />
               </button>

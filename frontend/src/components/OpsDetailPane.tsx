@@ -4,6 +4,7 @@ import {
   Ban,
   Bot,
   CheckCircle2,
+  ChevronLeft,
   ClipboardCheck,
   ExternalLink,
   Eye,
@@ -11,6 +12,7 @@ import {
   Headset,
   History,
   KeyRound,
+  MoreHorizontal,
   PhoneCall,
   PhoneOutgoing,
   RefreshCw,
@@ -32,10 +34,14 @@ import {
   humanizeCode,
 } from "../utils/format";
 import { LanguageBadge, OutcomeTag, StatusBadge } from "./Badges";
+import MobileSheet from "./MobileSheet";
+
+type MobileTab = "chat" | "timeline" | "writes" | "voice";
 
 interface OpsDetailPaneProps {
   detail: ShipmentDetailResponse | null;
   loading: boolean;
+  onBackToQueue?: () => void;
   onToggleTakeover: (conversationId: string, enabled: boolean) => Promise<void>;
   onSendOpsMessage: (conversationId: string, text: string) => Promise<void>;
   onResolve: (conversationId: string, outcome: string) => Promise<void>;
@@ -78,6 +84,7 @@ function isSundayIST(dateStr: string): boolean {
 export default function OpsDetailPane({
   detail,
   loading,
+  onBackToQueue,
   onToggleTakeover,
   onSendOpsMessage,
   onResolve,
@@ -98,6 +105,8 @@ export default function OpsDetailPane({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [rightTab, setRightTab] = useState<"timeline" | "writes" | "voice">("timeline");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
+  const [showActionsSheet, setShowActionsSheet] = useState(false);
 
   const [showActionPanel, setShowActionPanel] = useState(false);
   const [actionType, setActionType] = useState<OpsActionName>("reattempt");
@@ -123,6 +132,8 @@ export default function OpsDetailPane({
       setActionNotice(null);
       setShowActionPanel(false);
       setPendingAction(null);
+      setShowActionsSheet(false);
+      setMobileTab("chat");
       setActionType("reattempt");
       setActionDate("");
       setActionSlot("morning");
@@ -225,6 +236,7 @@ export default function OpsDetailPane({
     try {
       await onResolve(conversation.id, resolveOutcome);
       setActionNotice(`Conversation marked resolved (${humanizeCode(resolveOutcome)}).`);
+      setShowActionsSheet(false);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Failed to resolve conversation.");
     } finally {
@@ -255,7 +267,9 @@ export default function OpsDetailPane({
     try {
       await onTriggerVoiceFallback(shipment.awb);
       setActionNotice("Voice fallback triggered (idempotent action_intent_id recorded).");
+      setShowActionsSheet(false);
       setRightTab("voice");
+      setMobileTab("voice");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Voice fallback failed.");
     } finally {
@@ -384,6 +398,7 @@ export default function OpsDetailPane({
       setPendingAction(null);
       setShowActionPanel(false);
       setRightTab("writes");
+      setMobileTab("writes");
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Manual TMS action failed.");
     } finally {
@@ -400,53 +415,144 @@ export default function OpsDetailPane({
 
   const addr = shipment.address;
 
+  const renderPincodeBadge = () =>
+    latestPincodeEvent ? (
+      <span
+        title={`Pincode ${String(latestPincodeMeta.pincode ?? "")} • ${
+          latestPincodeMeta.cached === true ? "cached" : "live lookup"
+        }`}
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+          latestServiceable === true
+            ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+            : latestServiceable === false
+            ? "border-rose-200 bg-rose-50 text-rose-700"
+            : "border-slate-200 bg-slate-50 text-slate-600"
+        }`}
+      >
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            latestServiceable === true
+              ? "bg-emerald-500"
+              : latestServiceable === false
+              ? "bg-rose-500"
+              : "bg-slate-400"
+          }`}
+        />
+        {String(latestPincodeMeta.pincode ?? "")} • {latestPincodeLabel}
+        {latestPincodeMeta.cached === true ? " (cached)" : ""}
+      </span>
+    ) : null;
+
+  const mobileTabs: Array<{
+    id: MobileTab;
+    label: string;
+    count: number | null;
+    alert?: number;
+  }> = [
+    { id: "chat", label: "Chat", count: null },
+    { id: "timeline", label: "Timeline", count: timeline.length },
+    { id: "writes", label: "Writes", count: pending_writes.length, alert: escalatedWriteCount },
+    { id: "voice", label: "Voice", count: voice_calls.length },
+  ];
+
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-mono text-sm font-bold text-slate-900">{shipment.awb}</h2>
-            <span className="text-xs font-medium text-slate-600">{shipment.brand}</span>
-            <StatusBadge value={shipment.status} />
-            {conversation && <LanguageBadge lang={conversation.language} />}
-            {conversation?.outcome && <OutcomeTag outcome={conversation.outcome} />}
-            {optedOut && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                <Ban className="h-3 w-3" />
-                Permanent STOP
-              </span>
-            )}
-            {latestVoiceCall && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
-                  latestVoiceCall.status === "failed" || latestVoiceCall.status === "no_answer"
-                    ? "border-rose-200 bg-rose-50 text-rose-700"
-                    : latestVoiceCall.status === "answered"
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : "border-violet-200 bg-violet-50 text-violet-700"
-                }`}
-              >
-                <PhoneCall className="h-3 w-3" />
-                Voice: {humanizeCode(latestVoiceCall.status)}
-              </span>
-            )}
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-            <span>NDR: <span className="font-mono">{shipment.ndr_id}</span></span>
-            <span>Reason: <strong className="font-medium text-slate-700">{humanizeCode(shipment.reason_code)}</strong></span>
-            <span>COD: <strong className="font-medium text-slate-700">{formatCurrencyINR(shipment.cod_amount)}</strong></span>
-            <span>Attempt #{shipment.attempt_no ?? 1}</span>
-            {shipment.phone_ref && <span className="font-mono">{shipment.phone_ref}</span>}
-          </div>
-          {addr && (addr.line1 || addr.city || addr.pincode) && (
-            <p className="mt-1 truncate text-[11px] text-slate-500">
-              {[addr.line1, addr.landmark, addr.city, addr.pincode].filter(Boolean).join(", ")}
-            </p>
+      <div className="flex shrink-0 flex-col gap-2.5 border-b border-slate-200 px-3 py-2.5 sm:px-4 sm:py-3 lg:flex-row lg:flex-wrap lg:items-start lg:justify-between lg:gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-1 sm:gap-2">
+          {onBackToQueue && (
+            <button
+              type="button"
+              onClick={onBackToQueue}
+              aria-label="Back to NDR queue"
+              className="-ml-1 inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-600 transition active:bg-slate-100 lg:hidden"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
           )}
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <h2 className="font-mono text-sm font-bold text-slate-900">{shipment.awb}</h2>
+              <span className="text-xs font-medium text-slate-600">{shipment.brand}</span>
+              <StatusBadge value={shipment.status} />
+              {conversation && <LanguageBadge lang={conversation.language} />}
+              {conversation?.outcome && <OutcomeTag outcome={conversation.outcome} />}
+              {optedOut && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                  <Ban className="h-3 w-3" />
+                  Permanent STOP
+                </span>
+              )}
+              {latestVoiceCall && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    latestVoiceCall.status === "failed" || latestVoiceCall.status === "no_answer"
+                      ? "border-rose-200 bg-rose-50 text-rose-700"
+                      : latestVoiceCall.status === "answered"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-violet-200 bg-violet-50 text-violet-700"
+                  }`}
+                >
+                  <PhoneCall className="h-3 w-3" />
+                  Voice: {humanizeCode(latestVoiceCall.status)}
+                </span>
+              )}
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+              <span>NDR: <span className="font-mono">{shipment.ndr_id}</span></span>
+              <span>Reason: <strong className="font-medium text-slate-700">{humanizeCode(shipment.reason_code)}</strong></span>
+              <span>COD: <strong className="font-medium text-slate-700">{formatCurrencyINR(shipment.cod_amount)}</strong></span>
+              <span>Attempt #{shipment.attempt_no ?? 1}</span>
+              {shipment.phone_ref && <span className="font-mono">{shipment.phone_ref}</span>}
+            </div>
+            {addr && (addr.line1 || addr.city || addr.pincode) && (
+              <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:truncate">
+                {[addr.line1, addr.landmark, addr.city, addr.pincode].filter(Boolean).join(", ")}
+              </p>
+            )}
+            {latestPincodeEvent && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 lg:hidden">
+                {renderPincodeBadge()}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Mobile quick actions */}
+        <div
+          className={`flex shrink-0 items-center gap-2 lg:hidden ${
+            onBackToQueue ? "pl-9" : ""
+          }`}
+        >
+          {conversation && (
+            <button
+              type="button"
+              onClick={() => void handleTakeoverClick()}
+              disabled={toggling}
+              className={`inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition disabled:opacity-60 ${
+                takeover
+                  ? "border-indigo-600 bg-indigo-600 text-white active:bg-indigo-700"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-700 active:bg-indigo-100"
+              }`}
+            >
+              <Headset className="h-4 w-4" />
+              {takeover ? "Release Takeover" : "Take Over Chat"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowActionsSheet(true)}
+            className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition active:bg-slate-50 ${
+              conversation ? "" : "flex-1"
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+            Actions
+          </button>
+        </div>
+
+        {/* Desktop actions */}
+        <div className="hidden shrink-0 flex-wrap items-center gap-2 lg:flex">
           <a
             href={`/chat/${encodeURIComponent(shipment.awb)}`}
             target="_blank"
@@ -460,7 +566,7 @@ export default function OpsDetailPane({
           {canTriggerVoice && (
             <button
               type="button"
-              onClick={handleVoiceFallbackClick}
+              onClick={() => void handleVoiceFallbackClick()}
               disabled={triggeringVoice}
               title="Trigger one idempotent outbound voice fallback call (EN/Hinglish/HI/TA) for this escalated no_reply shipment"
               className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-800 transition hover:bg-violet-100 disabled:opacity-60"
@@ -477,7 +583,7 @@ export default function OpsDetailPane({
           {conversation && (
             <button
               type="button"
-              onClick={handleTakeoverClick}
+              onClick={() => void handleTakeoverClick()}
               disabled={toggling}
               className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                 takeover
@@ -495,36 +601,72 @@ export default function OpsDetailPane({
       {/* Feedback alerts */}
       {(actionError || actionNotice) && (
         <div
-          className={`flex items-center gap-2 border-b px-4 py-1.5 text-xs ${
+          className={`flex shrink-0 items-start gap-2 border-b px-3 py-2 text-xs sm:px-4 sm:py-1.5 ${
             actionError
               ? "border-rose-200 bg-rose-50 text-rose-700"
               : "border-emerald-200 bg-emerald-50 text-emerald-700"
           }`}
         >
           {actionError ? (
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           ) : (
-            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           )}
-          <span className="flex-1">{actionError ?? actionNotice}</span>
+          <span className="flex-1 break-words">{actionError ?? actionNotice}</span>
           <button
             type="button"
             onClick={() => {
               setActionError(null);
               setActionNotice(null);
             }}
-            className="text-[11px] font-medium underline opacity-80 hover:opacity-100"
+            className="shrink-0 px-1 text-[11px] font-medium underline opacity-80 hover:opacity-100"
           >
             dismiss
           </button>
         </div>
       )}
 
+      {/* Mobile section tabs */}
+      <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50/80 px-2 py-1.5 lg:hidden">
+        {mobileTabs.map((tab) => {
+          const active = mobileTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setMobileTab(tab.id);
+                if (tab.id !== "chat") setRightTab(tab.id);
+              }}
+              className={`inline-flex min-h-11 min-w-[68px] flex-1 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium transition ${
+                active
+                  ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200"
+                  : "text-slate-600 active:bg-white/70"
+              }`}
+            >
+              {tab.label}
+              {tab.count !== null && (
+                <span className="text-[10px] opacity-70">{tab.count}</span>
+              )}
+              {tab.alert ? (
+                <span className="rounded-full bg-rose-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                  {tab.alert}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Split body: Transcript | Timeline & Writes */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-1 divide-y divide-slate-200 lg:grid-cols-12 lg:divide-x lg:divide-y-0">
         {/* Left: Transcript & Ops Composer */}
-        <div className="flex min-h-[360px] flex-col lg:col-span-7 lg:min-h-0">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
+        <div
+          className={`${
+            mobileTab === "chat" ? "flex" : "hidden"
+          } min-h-0 min-w-0 flex-col lg:flex lg:col-span-7`}
+        >
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-3 py-2 sm:px-3.5">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
               <span>Transcript</span>
               {conversation && <StatusBadge value={conversation.state} />}
@@ -534,7 +676,7 @@ export default function OpsDetailPane({
               <button
                 type="button"
                 onClick={() => setShowMasked((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex min-h-9 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition sm:min-h-0 ${
                   showMasked
                     ? "border-teal-300 bg-teal-50 text-teal-800"
                     : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -542,7 +684,10 @@ export default function OpsDetailPane({
                 title="Compare ops-authorized text vs masked text sent to Gemini"
               >
                 {showMasked ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                {showMasked ? "Showing: Masked to LLM" : "Showing: Ops View"}
+                <span className="sm:hidden">{showMasked ? "Masked" : "Ops view"}</span>
+                <span className="hidden sm:inline">
+                  {showMasked ? "Showing: Masked to LLM" : "Showing: Ops View"}
+                </span>
               </button>
 
               {conversation &&
@@ -561,7 +706,7 @@ export default function OpsDetailPane({
                         ? "Prepare a validated manual TMS action"
                         : "Open form (enable Take Over Chat before executing)"
                     }
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                    className={`hidden items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition lg:inline-flex ${
                       showActionPanel
                         ? "border-indigo-300 bg-indigo-50 text-indigo-800"
                         : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
@@ -573,7 +718,7 @@ export default function OpsDetailPane({
                 )}
 
               {conversation && conversation.state !== "resolved" && (
-                <div className="flex items-center gap-1">
+                <div className="hidden items-center gap-1 lg:flex">
                   <select
                     value={resolveOutcome}
                     onChange={(e) => setResolveOutcome(e.target.value)}
@@ -599,7 +744,7 @@ export default function OpsDetailPane({
           </div>
 
           {showActionPanel && conversation && (
-            <div className="border-b border-slate-200 bg-slate-50/80 px-3.5 py-3">
+            <div className="thin-scroll max-h-[55dvh] shrink-0 overflow-y-auto border-b border-slate-200 bg-slate-50/80 px-3 py-3 sm:px-3.5 lg:max-h-none lg:overflow-visible">
               {pendingAction ? (
                 <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -630,7 +775,7 @@ export default function OpsDetailPane({
                       type="button"
                       onClick={handleConfirmAction}
                       disabled={executingAction || !takeover}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-700 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-amber-800 disabled:bg-slate-300"
+                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg bg-amber-700 px-3 text-xs font-semibold text-white transition hover:bg-amber-800 disabled:bg-slate-300 sm:min-h-0 sm:rounded-md sm:px-2.5 sm:py-1.5 sm:text-[11px]"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {executingAction ? "Executing TMS Action…" : "Confirm & Execute TMS Action"}
@@ -639,7 +784,7 @@ export default function OpsDetailPane({
                       type="button"
                       onClick={() => setPendingAction(null)}
                       disabled={executingAction}
-                      className="rounded-md border border-amber-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 disabled:opacity-60"
+                      className="min-h-11 rounded-lg border border-amber-300 bg-white px-3 text-xs font-medium text-amber-900 transition hover:bg-amber-100 disabled:opacity-60 sm:min-h-0 sm:rounded-md sm:px-2.5 sm:py-1.5 sm:text-[11px]"
                     >
                       Cancel
                     </button>
@@ -666,7 +811,7 @@ export default function OpsDetailPane({
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <label className="text-[11px] font-medium text-slate-600">
+                    <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                       Action
                       <select
                         value={actionType}
@@ -676,7 +821,7 @@ export default function OpsDetailPane({
                         }}
                         onFocus={() => onInputFocusChange(true)}
                         onBlur={() => onInputFocusChange(false)}
-                        className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                        className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                       >
                         <option value="reattempt">Re-attempt delivery</option>
                         <option value="address">Correct address update</option>
@@ -688,7 +833,7 @@ export default function OpsDetailPane({
                     {actionType === "reattempt" && (
                       <>
                         <div className="grid grid-cols-2 gap-2">
-                          <label className="text-[11px] font-medium text-slate-600">
+                          <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                             Date (IST)
                             <input
                               type="date"
@@ -698,17 +843,17 @@ export default function OpsDetailPane({
                               onChange={(e) => setActionDate(e.target.value)}
                               onFocus={() => onInputFocusChange(true)}
                               onBlur={() => onInputFocusChange(false)}
-                              className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                              className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                             />
                           </label>
-                          <label className="text-[11px] font-medium text-slate-600">
+                          <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                             Slot
                             <select
                               value={actionSlot}
                               onChange={(e) => setActionSlot(e.target.value)}
                               onFocus={() => onInputFocusChange(true)}
                               onBlur={() => onInputFocusChange(false)}
-                              className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                              className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                             >
                               <option value="morning">Morning</option>
                               <option value="afternoon">Afternoon</option>
@@ -726,7 +871,7 @@ export default function OpsDetailPane({
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             placeholder="e.g., customer confirmed via phone"
-                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                           />
                           <span className="mt-0.5 block text-[10px] font-normal text-slate-400">
                             Allowed: today through +3 days IST, excluding Sundays.
@@ -746,10 +891,10 @@ export default function OpsDetailPane({
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             placeholder="Flat / house, street"
-                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                           />
                         </label>
-                        <label className="text-[11px] font-medium text-slate-600">
+                        <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                           Landmark
                           <input
                             type="text"
@@ -758,10 +903,10 @@ export default function OpsDetailPane({
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             placeholder="Nearby landmark"
-                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                           />
                         </label>
-                        <label className="text-[11px] font-medium text-slate-600">
+                        <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                           City
                           <input
                             type="text"
@@ -770,10 +915,10 @@ export default function OpsDetailPane({
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             placeholder="City"
-                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                           />
                         </label>
-                        <label className="text-[11px] font-medium text-slate-600">
+                        <label className="text-xs font-medium text-slate-600 sm:text-[11px]">
                           Pincode
                           <input
                             type="text"
@@ -786,7 +931,7 @@ export default function OpsDetailPane({
                             onFocus={() => onInputFocusChange(true)}
                             onBlur={() => onInputFocusChange(false)}
                             placeholder="6-digit pincode"
-                            className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                            className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                           />
                         </label>
                       </>
@@ -814,20 +959,20 @@ export default function OpsDetailPane({
                           onFocus={() => onInputFocusChange(true)}
                           onBlur={() => onInputFocusChange(false)}
                           placeholder="e.g., customer refused / never ordered"
-                          className="mt-0.5 w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+                          className="mt-1 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-base text-slate-800 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 sm:mt-0.5 sm:min-h-0 sm:rounded-md sm:px-2 sm:py-1.5 sm:text-xs"
                         />
                       </label>
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] text-slate-400">
                       A review step with explicit confirmation follows before any TMS write.
                     </span>
                     <button
                       type="submit"
                       disabled={!takeover}
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
+                      className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:bg-slate-300 sm:min-h-0 sm:rounded-md sm:py-1.5 sm:text-[11px]"
                     >
                       Review Action
                     </button>
@@ -839,7 +984,7 @@ export default function OpsDetailPane({
 
           <div
             onScroll={onScrollActivity}
-            className="thin-scroll flex-1 space-y-2.5 overflow-y-auto bg-slate-50/40 p-3.5"
+            className="thin-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain bg-slate-50/40 p-3 sm:p-3.5"
           >
             {messages.length === 0 ? (
               <div className="py-10 text-center text-xs text-slate-400">
@@ -918,7 +1063,7 @@ export default function OpsDetailPane({
           </div>
 
           {/* Ops manual message composer */}
-          <div className="border-t border-slate-200 bg-white p-3">
+          <div className="shrink-0 border-t border-slate-200 bg-white p-2.5 sm:p-3">
             {optedOut ? (
               <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                 <Ban className="h-4 w-4 shrink-0" />
@@ -942,15 +1087,16 @@ export default function OpsDetailPane({
                   onBlur={() => onInputFocusChange(false)}
                   placeholder="Write a manual ops reply to the customer…"
                   disabled={sending}
-                  className="flex-1 rounded-lg border border-indigo-200 bg-indigo-50/30 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                  className="min-h-11 min-w-0 flex-1 rounded-lg border border-indigo-200 bg-indigo-50/30 px-3 py-2 text-base text-slate-900 placeholder-slate-400 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 sm:min-h-0 sm:py-2 sm:text-xs"
                 />
                 <button
                   type="submit"
                   disabled={sending || !opsDraft.trim()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:bg-slate-300"
+                  aria-label="Send manual ops reply"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:bg-slate-300 sm:h-auto sm:w-auto sm:px-3 sm:py-2"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  Send
+                  <span className="hidden sm:inline">Send</span>
                 </button>
               </form>
             )}
@@ -958,8 +1104,12 @@ export default function OpsDetailPane({
         </div>
 
         {/* Right: Timeline & Pending Writes */}
-        <div className="flex min-h-[300px] flex-col lg:col-span-5 lg:min-h-0">
-          <div className="flex items-center gap-1 border-b border-slate-100 bg-slate-50/70 px-3 py-2">
+        <div
+          className={`${
+            mobileTab === "chat" ? "hidden" : "flex"
+          } min-h-0 min-w-0 flex-col lg:flex lg:col-span-5`}
+        >
+          <div className="hidden items-center gap-1 border-b border-slate-100 bg-slate-50/70 px-3 py-2 lg:flex">
             <button
               type="button"
               onClick={() => setRightTab("timeline")}
@@ -1002,36 +1152,13 @@ export default function OpsDetailPane({
               Voice ({voice_calls.length})
             </button>
             {latestPincodeEvent && (
-              <span
-                title={`Pincode ${String(latestPincodeMeta.pincode ?? "")} • ${
-                  latestPincodeMeta.cached === true ? "cached" : "live lookup"
-                }`}
-                className={`ml-auto inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                  latestServiceable === true
-                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                    : latestServiceable === false
-                    ? "border-rose-200 bg-rose-50 text-rose-700"
-                    : "border-slate-200 bg-slate-50 text-slate-600"
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    latestServiceable === true
-                      ? "bg-emerald-500"
-                      : latestServiceable === false
-                      ? "bg-rose-500"
-                      : "bg-slate-400"
-                  }`}
-                />
-                {String(latestPincodeMeta.pincode ?? "")} • {latestPincodeLabel}
-                {latestPincodeMeta.cached === true ? " (cached)" : ""}
-              </span>
+              <span className="ml-auto">{renderPincodeBadge()}</span>
             )}
           </div>
 
           <div
             onScroll={onScrollActivity}
-            className="thin-scroll flex-1 overflow-y-auto p-3.5"
+            className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-3.5"
           >
             {rightTab === "timeline" ? (
               timeline.length === 0 ? (
@@ -1280,6 +1407,90 @@ export default function OpsDetailPane({
           </div>
         </div>
       </div>
+
+      <MobileSheet
+        open={showActionsSheet}
+        onClose={() => setShowActionsSheet(false)}
+        title="Shipment actions"
+        description={`${shipment.brand} • ${shipment.awb}`}
+      >
+        <div className="space-y-3">
+          <a
+            href={`/chat/${encodeURIComponent(shipment.awb)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 active:bg-slate-50"
+          >
+            <ExternalLink className="h-4 w-4" />
+            Customer Chat
+          </a>
+
+          {canTriggerVoice && (
+            <button
+              type="button"
+              onClick={() => void handleVoiceFallbackClick()}
+              disabled={triggeringVoice}
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-violet-300 bg-violet-50 px-4 text-sm font-semibold text-violet-800 active:bg-violet-100 disabled:opacity-60"
+            >
+              <PhoneOutgoing className="h-4 w-4" />
+              {triggeringVoice
+                ? "Triggering Voice…"
+                : latestVoiceCall
+                ? "Voice Fallback Sent (Idempotent)"
+                : "Trigger Voice Fallback"}
+            </button>
+          )}
+
+          {conversation && conversation.state !== "resolved" && !optedOut && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowActionsSheet(false);
+                setMobileTab("chat");
+                setShowActionPanel((v) => !v);
+                setPendingAction(null);
+                setActionError(null);
+                setActionNotice(null);
+              }}
+              className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 text-sm font-semibold text-indigo-800 active:bg-indigo-100"
+            >
+              <ClipboardCheck className="h-4 w-4" />
+              {showActionPanel ? "Hide TMS Action Form" : "TMS Action"}
+            </button>
+          )}
+
+          {conversation && conversation.state !== "resolved" && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <label className="text-xs font-semibold text-slate-600">
+                Resolve conversation
+                <select
+                  value={resolveOutcome}
+                  onChange={(e) => setResolveOutcome(e.target.value)}
+                  className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-700 outline-none focus:border-emerald-500"
+                >
+                  <option value="ops_resolved">Ops Resolved (Admin)</option>
+                  <option value="close_politely">Closed Politely</option>
+                  <option value="no_reply">No Reply</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleResolveClick()}
+                disabled={resolving}
+                className="mt-2.5 min-h-11 w-full rounded-lg bg-emerald-600 px-3 text-sm font-semibold text-white active:bg-emerald-700 disabled:opacity-60"
+              >
+                {resolving ? "Resolving…" : "Resolve"}
+              </button>
+            </div>
+          )}
+
+          {!conversation && (
+            <p className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-500">
+              No conversation exists for this shipment yet. Open Customer Chat to initiate one.
+            </p>
+          )}
+        </div>
+      </MobileSheet>
     </div>
   );
 }

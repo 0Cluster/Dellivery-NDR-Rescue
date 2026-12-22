@@ -178,11 +178,13 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │       ├── utils/format.ts          # IST formatting, INR, language & event labels [A4]
 │       ├── components/
 │       │   ├── Badges.tsx           # Status/language/takeover/outcome badges [A4]
-│       │   ├── OpsKpiBar.tsx        # 7-card live KPI strip incl. honest pilot LLM ₹ [A4]
-│       │   └── OpsDetailPane.tsx    # Transcript (masked toggle), takeover, timeline, retry [A4]
+│       │   ├── BrandConfigPanel.tsx # Brand tone/languages/allowed actions editor (mobile master-detail) [A4]
+│       │   ├── MobileSheet.tsx      # Accessible bottom sheet for mobile filters/shipment actions [A4]
+│       │   ├── OpsKpiBar.tsx        # 8-card live KPI strip incl. honest pilot LLM ₹ (mobile snap strip) [A4]
+│       │   └── OpsDetailPane.tsx    # Transcript (masked toggle), takeover, timeline, retry (mobile tabs/actions) [A4]
 │       └── pages/
-│           ├── ChatPage.tsx         # Mobile-friendly WhatsApp chat (/chat/:awb, 5s poll) [A4]
-│           └── OpsPage.tsx          # Live Ops Console (/ops, 6s poll w/ pause) [A4]
+│           ├── ChatPage.tsx         # Mobile-friendly WhatsApp chat (/chat/:awb, 5s poll, safe-area layout) [A4]
+│           └── OpsPage.tsx          # Live Ops Console (/ops, 6s poll w/ pause, mobile master-detail) [A4]
 ├── tests/
 │   ├── __init__.py
 │   ├── conftest.py                  # Async SQLite DB & CryptoBox fixtures [A1]
@@ -371,6 +373,10 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
     - **Human Takeover toggle** (immediately persists in DB, suppresses in-flight & future AI replies, lets ops send messages directly, blocks simultaneous human+AI replies, allows handing back or resolving).
     - Full **per-shipment timeline** (including `action_intent_id`, `idempotency_key`, reconciliation results, and retry history).
     - Manual ops retry/resolve button for escalated ambiguous writes.
+- [x] **Responsive mobile UI pass (`< lg`):**
+  - Ops master-detail queue/detail flow with back navigation, full-height detail, and hidden KPI/filter chrome while inspecting a shipment.
+  - Bottom-sheet queue filters and shipment actions, mobile Chat/Timeline/Writes/Voice tabs, and horizontal snap KPI strip.
+  - 44px touch targets, 16px mobile inputs, `100dvh` + safe-area handling, mobile Chat composer polish, and mobile Brand Config master-detail.
 
 ### Phase A5: Deployment, Testing & Essential Verification
 - [x] Unit + integration tests (pytest — 72/72 passing):
