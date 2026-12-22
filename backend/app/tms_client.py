@@ -90,6 +90,7 @@ class PerKeyRateLimiter:
         self._clock = clock_fn
         self._sleep = sleep_fn
         self._buckets: dict[str, deque[float]] = {}
+        self._cooldown_until: dict[str, float] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _get_lock(self, bucket_key: str) -> asyncio.Lock:
@@ -98,6 +99,16 @@ class PerKeyRateLimiter:
             lock = asyncio.Lock()
             self._locks[bucket_key] = lock
         return lock
+
+    def set_cooldown(self, api_key: str, delay_seconds: float) -> None:
+        """Share a Retry-After cooldown across all concurrent callers for this key."""
+        if delay_seconds <= 0:
+            return
+        bucket_key = key_fingerprint(api_key)
+        target = self._clock() + delay_seconds
+        current = self._cooldown_until.get(bucket_key, 0.0)
+        if target > current:
+            self._cooldown_until[bucket_key] = target
 
     async def acquire(self, api_key: str) -> float:
         """Reserve one request slot for ``api_key``; returns total seconds waited."""
@@ -109,6 +120,13 @@ class PerKeyRateLimiter:
             timestamps = self._buckets.setdefault(bucket_key, deque())
             while True:
                 now = self._clock()
+                cooldown_until = self._cooldown_until.get(bucket_key, 0.0)
+                if cooldown_until > now:
+                    delay = max(0.01, cooldown_until - now)
+                    await self._sleep(delay)
+                    waited += delay
+                    continue
+
                 cutoff = now - self._window
                 while timestamps and timestamps[0] <= cutoff:
                     timestamps.popleft()
@@ -280,6 +298,9 @@ class TMSClient:
                     default_delay=default_delay,
                     max_delay=self.max_retry_after_seconds,
                 )
+                # Share Retry-After cooldown across all concurrent requests for this key;
+                # the next loop iteration's rate_limiter.acquire() performs the single wait.
+                self.rate_limiter.set_cooldown(api_key, delay)
                 logger.warning(
                     "TMS 429 rate-limited on %s %s (tenant=%s attempt=%d/%d retry_after=%.2fs)",
                     method,
@@ -290,7 +311,6 @@ class TMSClient:
                     delay,
                 )
                 if attempt < max_attempts:
-                    await self._sleep(delay)
                     continue
                 last_error_msg = "Rate limited (429) after max retries"
                 break
@@ -313,7 +333,14 @@ class TMSClient:
                     continue
                 break
 
-            # Deterministic 4xx (not 408 or 429)
+            # Deterministic 4xx (not 408 or 429) — NEVER erase prior write ambiguity!
+            if is_write and ambiguous_seen:
+                raise TMSAmbiguousWriteError(
+                    f"Ambiguous write followed by HTTP {status} on {method} {path}",
+                    status_code=status,
+                    response_body=body,
+                    attempts=attempt,
+                )
             raise TMSClientError(
                 f"TMS rejected {method} {path} with HTTP {status}",
                 status_code=status,
@@ -361,9 +388,10 @@ class TMSClient:
         if not items:
             return None
         for item in items:
-            if item.get("awb") == awb:
+            if isinstance(item, dict) and str(item.get("awb") or "").strip() == awb.strip():
                 return item
-        return items[0]
+        # Never return an unrelated feed item for a different AWB!
+        return None
 
     async def list_all_ndrs(
         self,
@@ -385,12 +413,23 @@ class TMSClient:
             data = await self.get_ndr_page(
                 api_key=api_key, status=status, page=page, per_page=per_page
             )
+            if not isinstance(data, dict) or not any(
+                isinstance(data.get(k), list) for k in ("items", "data", "ndrs", "results")
+            ):
+                raise TMSError(f"Malformed NDR pagination response at page={page}")
             items = _extract_items(data)
             results.extend(items)
             next_page = data.get("next_page")
             if next_page is None or not items:
                 break
-            page = int(next_page)
+            try:
+                next_page_int = int(next_page)
+            except (TypeError, ValueError) as exc:
+                raise TMSError(f"Malformed next_page value at page={page}") from exc
+            if next_page_int in seen_pages:
+                logger.warning("Pagination loop detected next_page=%d; stopping.", next_page_int)
+                break
+            page = next_page_int
 
         return results
 
@@ -513,3 +552,28 @@ def _extract_items(data: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(val, list):
             return val
     return []
+
+
+_SHARED_TMS_CLIENT: TMSClient | None = None
+
+
+def set_shared_tms_client(client: TMSClient | None) -> None:
+    """Register the lifespan-owned shared TMSClient for route dependencies."""
+    global _SHARED_TMS_CLIENT
+    _SHARED_TMS_CLIENT = client
+
+
+def get_shared_tms_client() -> TMSClient:
+    """Return the shared app-scoped TMSClient (lazily initialized outside lifespan)."""
+    global _SHARED_TMS_CLIENT
+    if _SHARED_TMS_CLIENT is None:
+        _SHARED_TMS_CLIENT = TMSClient()
+    return _SHARED_TMS_CLIENT
+
+
+async def aclose_shared_tms_client() -> None:
+    global _SHARED_TMS_CLIENT
+    if _SHARED_TMS_CLIENT is not None:
+        client = _SHARED_TMS_CLIENT
+        _SHARED_TMS_CLIENT = None
+        await client.aclose()

@@ -202,6 +202,7 @@ async def test_smoke_no_reply(db_session: AsyncSession, crypto_box: CryptoBox, l
     t0 = datetime(2026, 12, 21, 9, 0, tzinfo=timezone.utc)
     conv = await db_session.get(Conversation, (await start_conversation(db_session, s, tms_api_key="k", crypto=crypto_box)).conversation_id)
     assert conv is not None
+    conv.created_at = t0
     conv.updated_at = t0
     await db_session.commit()
     assert await send_due_reminders(db_session, reminder_delay_seconds=900, now=t0 + timedelta(minutes=20)) == [conv.id]

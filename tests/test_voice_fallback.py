@@ -667,6 +667,24 @@ async def test_voice_api_webhook_and_metrics_separate_actual_voice_cost(
         reminder_sent_at=None,
     )
     db_session.add_all([shipment, conv, s_res, c_res])
+    # Seed real outbound openers + confirmed PendingWrite so evidence-backed metrics count them.
+    db_session.add_all(
+        [
+            Message(conversation_id="conv-api", sender="agent", text="Opener", masked_text="Opener"),
+            Message(conversation_id="conv-res", sender="agent", text="Opener", masked_text="Opener"),
+            PendingWrite(
+                action_intent_id="intent-v-res",
+                idempotency_key="ndr-intent-v-res",
+                awb="V_RES",
+                ndr_id="NDR_V_RES",
+                conversation_id="conv-res",
+                action="reattempt",
+                payload_json={"date": "2026-12-23", "slot": "morning", "note": "confirmed"},
+                status="succeeded",
+                attempts=1,
+            ),
+        ]
+    )
     await db_session.commit()
 
     tms = _make_tms(lambda request: httpx.Response(200, json={"ok": True}))

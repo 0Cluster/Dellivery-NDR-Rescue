@@ -252,3 +252,88 @@ async def test_atomic_conversation_state_guard_prevents_double_action_intent(db_
     assert second is None
     rows = (await db_session.execute(select(PendingWrite))).scalars().all()
     assert len(rows) == 1
+
+
+async def test_r14_address_reconciliation_rejects_same_pincode_wrong_landmark(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLV_R14", ndr_id="NDR_R14")
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            raise httpx.ReadTimeout("dropped", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "awb": "DLV_R14",
+                "status": "address_updated",
+                "address": {
+                    "line1": "Flat 302, Shanti Apartments",
+                    "landmark": "WRONG OLD LANDMARK",
+                    "city": "Bengaluru",
+                    "pincode": "560038",
+                },
+                "timeline": [{"event": "address_updated", "pincode": "560038"}],
+            },
+        )
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+        sleep_fn=fake_sleep,
+        max_retries=1,
+    )
+    async with client:
+        res = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLV_R14",
+            ndr_id="NDR_R14",
+            action="address",
+            payload={
+                "line1": "Flat 302, Shanti Apartments",
+                "landmark": "SBI ATM",
+                "city": "Bengaluru",
+                "pincode": "560038",
+            },
+            api_key="tenant-key-1",
+        )
+    assert res is not None
+    assert res.outcome == "escalated"
+    assert res.confirmed is False
+
+
+async def test_r16_ops_retry_finalizes_escalated_conversation_and_recovery(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLV_R16", ndr_id="NDR_R16")
+    conv = Conversation(id="conv-r16", awb="DLV_R16", state="escalated", outcome="escalated", language="en")
+    pw = PendingWrite(
+        action_intent_id="intent-r16",
+        idempotency_key="ndr-intent-r16",
+        awb="DLV_R16",
+        ndr_id="NDR_R16",
+        conversation_id="conv-r16",
+        action="reattempt",
+        payload_json={"date": "2026-12-24", "slot": "morning", "note": "confirmed"},
+        status="escalated",
+        attempts=2,
+    )
+    db_session.add_all([conv, pw])
+    await db_session.commit()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    async with client:
+        res = await retry_pending_write(db_session, client, "intent-r16", api_key="tenant-key-1")
+    assert res.outcome == "succeeded"
+    await db_session.refresh(conv)
+    assert conv.state == "resolved"
+    assert conv.outcome == "reattempt"
+    assert conv.resolved_at is not None

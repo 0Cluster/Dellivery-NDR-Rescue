@@ -1,1 +1,0 @@
-{"root":["./src/App.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/vite-env.d.ts","./src/components/Badges.tsx","./src/components/OpsDetailPane.tsx","./src/components/OpsKpiBar.tsx","./src/pages/ChatPage.tsx","./src/pages/OpsPage.tsx","./src/utils/format.ts"],"version":"5.9.3"}

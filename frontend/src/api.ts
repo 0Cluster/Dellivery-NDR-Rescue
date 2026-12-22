@@ -58,7 +58,10 @@ export const api = {
     return request<OpsMetrics>("/api/ops/metrics");
   },
 
-  listOpsShipments(filters: ShipmentFilters = {}): Promise<ShipmentListResponse> {
+  listOpsShipments(
+    filters: ShipmentFilters = {},
+    options: { cursor?: string | null; limit?: number } = {},
+  ): Promise<ShipmentListResponse> {
     const params = new URLSearchParams();
     if (filters.reason_code) params.set("reason_code", filters.reason_code);
     if (filters.status) params.set("status", filters.status);
@@ -70,8 +73,12 @@ export const api = {
     if (filters.opted_out === "true" || filters.opted_out === "false") {
       params.set("opted_out", filters.opted_out);
     }
+    if (filters.needs_attention === "true") {
+      params.set("needs_attention", "true");
+    }
     if (filters.q && filters.q.trim()) params.set("q", filters.q.trim());
-    params.set("limit", "200");
+    if (options.cursor) params.set("cursor", options.cursor);
+    params.set("limit", String(options.limit ?? 50));
     const qs = params.toString();
     return request<ShipmentListResponse>(`/api/ops/shipments${qs ? `?${qs}` : ""}`);
   },

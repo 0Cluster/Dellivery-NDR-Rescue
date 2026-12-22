@@ -207,3 +207,73 @@ async def test_gemini_client_parses_structured_json_and_usage():
     assert decision.output_tokens == 30
     assert decision.cost_inr == compute_gemini_cost_inr(120, 30, usd_to_inr=86.0)
     assert captured_body["generationConfig"]["responseMimeType"] == "application/json"
+
+
+@pytest.mark.parametrize(
+    "phone_variant",
+    [
+        "98765 43210",
+        "987 654 3210",
+        "+91-98765-43210",
+        "+91 987 654 3210",
+        "(+91) 98765-43210",
+        "09876543210",
+        "91 9876543210",
+    ],
+)
+def test_phone_masking_handles_all_indian_variants_and_preserves_order_numbers(phone_variant: str):
+    raw = f"Call me on {phone_variant} about order 20261223 or pin 560038"
+    masked = mask_pii(raw)
+    assert phone_variant not in masked
+    assert "[PHONE]" in masked
+    # Order/date numbers are not collapsed into fake phone tokens
+    assert "20261223" in masked
+    # Pincode is masked before LLM
+    assert "560038" not in masked
+
+
+def test_opt_out_beats_abuse_phrase_but_not_stop_wasting_time():
+    assert detect_opt_out("Stop messaging me, idiots") is True
+    assert detect_opt_out("Don't contact me again, useless people") is True
+    assert detect_opt_out("stop wasting my time") is False
+    assert detect_abuse("stop wasting my time") is True
+
+
+async def test_gemini_client_enforces_allowlist_and_blocks_raw_phone_in_request_body():
+    import json
+
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal captured
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        captured["url"] = str(request.url)
+        captured["headers"] = dict(request.headers)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": '{"intent":"clarify","language":"en"}'}]}}
+                ]
+            },
+        )
+
+    client = GeminiClient(
+        api_key="super-secret-gemini-key",
+        transport=httpx.MockTransport(handler),
+    )
+    await client.classify(
+        {
+            "reason_code": "ADDRESS_ISSUE",
+            "masked_message": "Call 987 654 3210 or mail user@example.com",
+            "unexpected_pii_field": "Kavya Sharma Flat 302",
+        }
+    )
+    serialized = captured["body"]["contents"][0]["parts"][0]["text"]
+    assert "unexpected_pii_field" not in serialized
+    assert "Kavya Sharma" not in serialized
+    assert "987 654 3210" not in serialized
+    assert "user@example.com" not in serialized
+    # API key must NOT appear in request URL query string (prevents httpx INFO log leak)
+    assert "super-secret-gemini-key" not in captured["url"]
+    assert captured["headers"].get("x-goog-api-key") == "super-secret-gemini-key"

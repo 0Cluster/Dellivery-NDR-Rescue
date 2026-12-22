@@ -81,6 +81,10 @@ export interface ShipmentListItem {
 export interface ShipmentListResponse {
   items: ShipmentListItem[];
   count: number;
+  total_matching?: number;
+  offset?: number;
+  has_more?: boolean;
+  next_cursor?: string | null;
   facets: {
     brands: string[];
     reason_codes: string[];
@@ -228,5 +232,6 @@ export interface ShipmentFilters {
   language?: string;
   escalated?: string; // "", "true", "false"
   opted_out?: string; // "", "true", "false"
+  needs_attention?: string; // "", "true"
   q?: string;
 }

@@ -16,6 +16,7 @@ venv/
 # Node / Vite
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 *.local
 
 # Databases / local state

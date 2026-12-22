@@ -16,6 +16,10 @@ from app.tms_client import TMSClient
 logger = logging.getLogger(__name__)
 
 
+class AWBCollisionError(ValueError):
+    """Raised when an incoming NDR event uses an existing AWB with a different ndr_id."""
+
+
 @dataclass
 class IngestResult:
     awb: str
@@ -75,10 +79,18 @@ async def ingest_ndr_event(
     if not awb or not ndr_id:
         raise ValueError("NDR event must contain non-empty 'awb' and 'ndr_id'.")
 
-    # Dedupe check before insert
+    # Dedupe check before insert (by ndr_id), and detect AWB collisions explicitly.
     existing = await session.execute(select(Shipment.awb).where(Shipment.ndr_id == ndr_id))
     if existing.scalar_one_or_none() is not None:
         return IngestResult(awb=awb, ndr_id=ndr_id, inserted=False, duplicate=True)
+
+    awb_row = (
+        await session.execute(select(Shipment.ndr_id).where(Shipment.awb == awb))
+    ).scalar_one_or_none()
+    if awb_row is not None and awb_row != ndr_id:
+        raise AWBCollisionError(
+            f"AWB collision: {awb} already exists with ndr_id={awb_row}, got ndr_id={ndr_id}."
+        )
 
     customer = event.get("customer") if isinstance(event.get("customer"), dict) else {}
     raw_phone = str(customer.get("phone") or "").strip()
@@ -86,6 +98,12 @@ async def ingest_ndr_event(
     phone_enc = crypto.encrypt(raw_phone) if raw_phone else None
 
     opted_out = await is_customer_opted_out(session, phone_hmac)
+    if opted_out:
+        outreach_status = "suppressed"
+    elif source == "eval":
+        outreach_status = "skipped_eval"
+    else:
+        outreach_status = "pending"
 
     shipment = Shipment(
         awb=awb,
@@ -105,6 +123,7 @@ async def ingest_ndr_event(
         items_json=event.get("items") if isinstance(event.get("items"), list) else [],
         status="opted_out" if opted_out else "open",
         opted_out=opted_out,
+        outreach_status=outreach_status,
         tms_tenant_ref=tenant_ref,
     )
     session.add(shipment)
@@ -119,15 +138,28 @@ async def ingest_ndr_event(
                 "brand": shipment.brand,
                 "source": source,
                 "opted_out_at_ingest": opted_out,
+                "outreach_status": outreach_status,
             },
         )
     )
 
     try:
         await session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         await session.rollback()
-        return IngestResult(awb=awb, ndr_id=ndr_id, inserted=False, duplicate=True)
+        existing_after = (
+            await session.execute(select(Shipment.awb).where(Shipment.ndr_id == ndr_id))
+        ).scalar_one_or_none()
+        if existing_after is not None:
+            return IngestResult(awb=awb, ndr_id=ndr_id, inserted=False, duplicate=True)
+        awb_after = (
+            await session.execute(select(Shipment.ndr_id).where(Shipment.awb == awb))
+        ).scalar_one_or_none()
+        if awb_after is not None and awb_after != ndr_id:
+            raise AWBCollisionError(
+                f"AWB collision: {awb} already exists with ndr_id={awb_after}, got ndr_id={ndr_id}."
+            ) from exc
+        raise
 
     return IngestResult(
         awb=awb,

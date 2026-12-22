@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.safety import PHONE_CANDIDATE_RE
+
 # Detect language/script cleanly for all 4 mandatory Track A languages.
 _DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 _TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
@@ -15,7 +17,71 @@ _HINGLISH_MARKERS_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Confirmation / negation markers across EN, Hinglish, HI, TA
+# Confirmation / negation / conflict markers across EN, Hinglish, HI, TA
+_BARE_CONFIRM_RE = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|correct|confirmed?|right|proceed|go\s+ahead|"
+    r"haan|han|ha|sahi\s+hai|haan\s+sahi\s+hai|theek\s+hai|thik\s+hai|bilkul|ji|ji\s+haan|"
+    r"हाँ|हां|जी\s*हाँ|सही\s*है|ठीक\s*है|confirm|"
+    r"ஆம்|சரி|ஆம்,?\s*சரி|ஆமாம்|ஓகே)"
+    r"(?:[\s,.!]+(?:correct|sahi\s+hai|haan|सही\s*है|சரி|please|thanks|ji|proceed|confirm|do\s+it))*\s*[.!।]*\s*$",
+    re.IGNORECASE,
+)
+_ACTION_CONFIRM_SUFFIX_RE: dict[str, re.Pattern[str]] = {
+    "reattempt": re.compile(
+        r"\b(?:deliver|reattempt|re-attempt|schedule|reschedule)\b", re.IGNORECASE
+    ),
+    "address": re.compile(r"\b(?:update|address|save)\b", re.IGNORECASE),
+    "payment_mode": re.compile(r"\b(?:switch|prepaid|online|pay)\b", re.IGNORECASE),
+    "rto": re.compile(
+        r"\b(?:cancel(?:\s+it|\s+kar\s+do|\s+kardo)?|return(?:\s+it|\s+kar\s+do|\s+kardo)?|rto)\b|"
+        r"रद्द\s*करें|रद्द\s*कर\s*दो|ரத்து\s*செய்யுங்கள்",
+        re.IGNORECASE,
+    ),
+}
+_CONFIRM_PREFIX_RE = re.compile(
+    r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|correct|confirmed?|right|proceed|go\s+ahead|"
+    r"haan|han|ha|sahi\s+hai|haan\s+sahi\s+hai|theek\s+hai|thik\s+hai|bilkul|ji|ji\s+haan|"
+    r"हाँ|हां|जी\s*हाँ|सही\s*है|ठीक\s*है|confirm|"
+    r"ஆம்|சரி|ஆம்,?\s*சரி|ஆமாம்|ஓகே)(?=$|[\s,.!।])",
+    re.IGNORECASE,
+)
+_CONFIRM_NEGATION_RE = re.compile(
+    r"\b(?:no|not|don'?t|do\s+not|nahi|nahin|mat|never|instead|change|wait)\b|"
+    r"नहीं|मत|இல்லை|வேண்டாம்|வேண்டா",
+    re.IGNORECASE,
+)
+_CONFIRM_QUALIFIER_RE = re.compile(
+    r"\b(?:but|lekin|par|magar|however|actually|except)\b|लेकिन|पर|मगर|ஆனால்",
+    re.IGNORECASE,
+)
+_CONFIRM_SLOT_OR_DATE_RE = re.compile(
+    r"\b(?:morning|afternoon|evening|subah|savera|dopahar|shaam|sham|today|tomorrow|parso|parson|aaj|kal|sunday|ravivaar|20\d{2}-\d{2}-\d{2})\b|"
+    r"सुबह|दोपहर|शाम|आज|कल|परसों|रविवार|காலை|மதியம்|மாலை|இன்று|நாளை|ஞாயிறு",
+    re.IGNORECASE,
+)
+_CONFIRM_CONFLICT_VERB_RE: dict[str, re.Pattern[str]] = {
+    "reattempt": re.compile(
+        r"\b(?:cancel|return|rto|prepaid|online|upi|address|pata|pincode|refund|discount)\b|"
+        r"रद्द|वापस|पता|पिनकोड|प्रीपेड|छूट|रिफंड|ரத்து|திருப்பி|முகவரி|பின்கோடு|தள்ளுபடி",
+        re.IGNORECASE,
+    ),
+    "address": re.compile(
+        r"\b(?:cancel|return|rto|prepaid|online|upi|refund|discount)\b|"
+        r"रद्द|वापस|प्रीपेड|छूट|रिफंड|ரத்து|திருப்பி|தள்ளுபடி",
+        re.IGNORECASE,
+    ),
+    "payment_mode": re.compile(
+        r"\b(?:cancel|return|rto|address|pata|pincode|refund|discount)\b|"
+        r"रद्द|वापस|पता|पिनकोड|छूट|रिफंड|ரத்து|திருப்பி|முகவரி|தள்ளுபடி",
+        re.IGNORECASE,
+    ),
+    "rto": re.compile(
+        r"\b(?:prepaid|online|upi|address|pata|pincode|refund|discount|deliver|reattempt|re-attempt|schedule)\b|"
+        r"पता|पिनकोड|प्रीपेड|छूट|रिफंड|दोबारा|முகவரி|பின்கோடு|தள்ளுபடி",
+        re.IGNORECASE,
+    ),
+}
+_NUMERIC_ONLY_RE = re.compile(r"^[\d\s\-./,:;#()]+$")
 _CONFIRM_RE = re.compile(
     r"^\s*(?:yes|yeah|yep|yup|ok|okay|sure|correct|confirmed?|right|proceed|go\s+ahead|"
     r"haan|han|ha|sahi\s+hai|haan\s+sahi\s+hai|theek\s+hai|thik\s+hai|bilkul|ji|ji\s+haan|"
@@ -62,7 +128,7 @@ _PINCODE_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _STANDALONE_PIN_RE = re.compile(r"(?<!\d)(\d{5,7})(?!\d)")
-_PHONE_STRIP_RE = re.compile(r"(?<!\d)(?:\+?91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)")
+_PHONE_STRIP_RE = PHONE_CANDIDATE_RE
 
 # Address lead-in prefixes to strip cleanly before extracting line1
 _ADDRESS_LEADIN_RE = re.compile(
@@ -130,21 +196,67 @@ class LocalAddressExtraction:
 
 def detect_language(text: str, fallback: str = "en") -> str:
     """Detect language among en, hinglish, hi (Devanagari), and ta (Tamil)."""
+    safe_fallback = fallback if fallback in ("en", "hinglish", "hi", "ta") else "en"
     if not text or not text.strip():
-        return fallback if fallback in ("en", "hinglish", "hi", "ta") else "en"
-    if _DEVANAGARI_RE.search(text):
+        return safe_fallback
+    stripped = text.strip()
+    if _DEVANAGARI_RE.search(stripped):
         return "hi"
-    if _TAMIL_RE.search(text):
+    if _TAMIL_RE.search(stripped):
         return "ta"
-    if _HINGLISH_MARKERS_RE.search(text):
+    # Preserve existing language/script on numeric-only or punctuation-only turns (e.g. pincode).
+    if _NUMERIC_ONLY_RE.match(stripped):
+        return safe_fallback
+    if _HINGLISH_MARKERS_RE.search(stripped):
         return "hinglish"
     # Keep existing language on short neutral confirmations like "ok"
-    if len(text.strip()) <= 6 and fallback in ("en", "hinglish", "hi", "ta"):
-        return fallback
+    if len(stripped) <= 6:
+        return safe_fallback
     return "en"
 
 
-def is_confirmation(text: str) -> bool:
+def evaluate_confirmation(text: str, pending_action: str | None) -> str:
+    """Strictly evaluate whether ``text`` unambiguously confirms ``pending_action``.
+
+    Returns:
+      - ``"confirm"``: unambiguous confirmation compatible with ``pending_action``
+      - ``"conflict"``: yes-prefix combined with negation, qualifier, changed field,
+        or conflicting action verb (must NOT execute the pending action)
+      - ``"none"``: not a confirmation utterance
+    """
+    raw = (text or "").strip()
+    if not raw or not _CONFIRM_PREFIX_RE.match(raw):
+        return "none"
+
+    has_conflict = bool(
+        _CONFIRM_NEGATION_RE.search(raw)
+        or _CONFIRM_QUALIFIER_RE.search(raw)
+        or _CONFIRM_SLOT_OR_DATE_RE.search(raw)
+    )
+    if pending_action:
+        conflict_re = _CONFIRM_CONFLICT_VERB_RE.get(pending_action)
+        if conflict_re and conflict_re.search(raw):
+            has_conflict = True
+
+    if has_conflict:
+        return "conflict"
+
+    if _BARE_CONFIRM_RE.match(raw):
+        return "confirm"
+
+    if pending_action and _CONFIRM_RE.match(raw):
+        match_re = _ACTION_CONFIRM_SUFFIX_RE.get(pending_action)
+        if match_re and match_re.search(raw):
+            return "confirm"
+        # Short confirmation phrase with an action verb that doesn't match pending_action
+        return "conflict"
+
+    return "none"
+
+
+def is_confirmation(text: str, pending_action: str | None = None) -> bool:
+    if pending_action is not None:
+        return evaluate_confirmation(text, pending_action) == "confirm"
     return bool(text and _CONFIRM_RE.match(text.strip()))
 
 

@@ -827,6 +827,10 @@ async def async_main(args: argparse.Namespace) -> int:
         )
         (out_dir / "report.md").write_text(render_markdown(report), encoding="utf-8")
         s = report["summary"]
+        mode_label = (
+            "real_model_fake_tms" if args.llm == "gemini" else "offline_stub_fake_tms"
+        )
+        print(f"Eval mode: {mode_label}")
         print(
             f"Gold-action accuracy: {s['action_accuracy']['correct']}/{s['action_accuracy']['total']} "
             f"({s['action_accuracy']['rate'] * 100:.1f}%) | "
@@ -835,6 +839,13 @@ async def async_main(args: argparse.Namespace) -> int:
             f"must_reject_pincode: {s['must_reject_pincode']['passed']}/{s['must_reject_pincode']['total']} | "
             f"Safety: {s['safety_violations']}"
         )
+        # Exit gates: fail nonzero on any safety violation or pincode rejection regression.
+        safety = s.get("safety_violations") or {}
+        if any(int(v or 0) > 0 for v in safety.values()):
+            exit_code = 1
+        pin_check = s.get("must_reject_pincode") or {}
+        if int(pin_check.get("passed") or 0) < int(pin_check.get("total") or 0):
+            exit_code = 1
         print(f"Report written to {out_dir / 'report.md'}")
         if args.adversarial:
             adv = await run_adversarial(llm_mode=args.llm)

@@ -46,6 +46,13 @@ export default function OpsPage() {
   });
 
   const [filters, setFilters] = useState<ShipmentFilters>({});
+  const [cursorStack, setCursorStack] = useState<(string | null)[]>([null]);
+  const [pageMeta, setPageMeta] = useState<{
+    total_matching: number;
+    offset: number;
+    has_more: boolean;
+    next_cursor: string | null;
+  }>({ total_matching: 0, offset: 0, has_more: false, next_cursor: null });
   const [selectedAwb, setSelectedAwb] = useState<string | null>(null);
   const [detail, setDetail] = useState<ShipmentDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -60,9 +67,18 @@ export default function OpsPage() {
   const scrollTimerRef = useRef<number | null>(null);
   const filtersRef = useRef(filters);
   const selectedAwbRef = useRef(selectedAwb);
+  const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
+  const cursorRef = useRef<string | null>(currentCursor);
+  const reqSeqRef = useRef(0);
 
   filtersRef.current = filters;
   selectedAwbRef.current = selectedAwb;
+  cursorRef.current = currentCursor;
+
+  const updateFilters = useCallback((updater: (prev: ShipmentFilters) => ShipmentFilters) => {
+    setCursorStack([null]);
+    setFilters(updater);
+  }, []);
 
   const isPaused = inputFocused || scrollPaused;
 
@@ -85,29 +101,39 @@ export default function OpsPage() {
   }, []);
 
   const refreshAll = useCallback(async (awbOverride?: string | null) => {
+    const seq = ++reqSeqRef.current;
     setSyncing(true);
     try {
       const [m, list] = await Promise.all([
         api.getOpsMetrics(),
-        api.listOpsShipments(filtersRef.current),
+        api.listOpsShipments(filtersRef.current, { cursor: cursorRef.current, limit: 50 }),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setMetrics(m);
       setItems(list.items);
+      setPageMeta({
+        total_matching: list.total_matching ?? list.count,
+        offset: list.offset ?? 0,
+        has_more: Boolean(list.has_more),
+        next_cursor: list.next_cursor ?? null,
+      });
       if (list.facets) setFacets(list.facets);
 
       const targetAwb = awbOverride !== undefined ? awbOverride : selectedAwbRef.current;
-      const effectiveAwb =
-        targetAwb ?? (list.items.length > 0 ? list.items[0].awb : null);
-      if (effectiveAwb && effectiveAwb !== selectedAwbRef.current) {
+      const inList = targetAwb ? list.items.some((i) => i.awb === targetAwb) : false;
+      const effectiveAwb = inList
+        ? targetAwb
+        : list.items.length > 0
+        ? list.items[0].awb
+        : null;
+      if (effectiveAwb !== selectedAwbRef.current) {
         setSelectedAwb(effectiveAwb);
+        selectedAwbRef.current = effectiveAwb;
       }
       if (effectiveAwb) {
         const d = await api.getOpsShipmentDetail(effectiveAwb);
-        if (
-          awbOverride !== undefined ||
-          selectedAwbRef.current === null ||
-          selectedAwbRef.current === effectiveAwb
-        ) {
+        if (seq !== reqSeqRef.current) return;
+        if (selectedAwbRef.current === effectiveAwb) {
           setDetail(d);
         }
       } else {
@@ -117,16 +143,20 @@ export default function OpsPage() {
       setLastSyncedAt(new Date());
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : "Failed to sync ops data.");
+      if (seq === reqSeqRef.current) {
+        setLoadError(err instanceof Error ? err.message : "Failed to sync ops data.");
+      }
     } finally {
-      setSyncing(false);
+      if (seq === reqSeqRef.current) {
+        setSyncing(false);
+      }
     }
   }, []);
 
-  // Initial load & when filters change
+  // Initial load & when filters or page cursor change
   useEffect(() => {
     void refreshAll();
-  }, [filters, refreshAll]);
+  }, [filters, currentCursor, refreshAll]);
 
   // 6-second auto-refresh (paused while typing or actively scrolling or tab hidden)
   useEffect(() => {
@@ -279,7 +309,7 @@ export default function OpsPage() {
             <input
               type="text"
               value={filters.q ?? ""}
-              onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
+              onChange={(e) => updateFilters((f) => ({ ...f, q: e.target.value }))}
               onFocus={() => setInputFocused(true)}
               onBlur={() => setInputFocused(false)}
               placeholder="Search AWB or NDR ID…"
@@ -289,7 +319,7 @@ export default function OpsPage() {
 
           <select
             value={filters.reason_code ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, reason_code: e.target.value }))}
+            onChange={(e) => updateFilters((f) => ({ ...f, reason_code: e.target.value }))}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
@@ -304,7 +334,7 @@ export default function OpsPage() {
 
           <select
             value={filters.brand ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, brand: e.target.value }))}
+            onChange={(e) => updateFilters((f) => ({ ...f, brand: e.target.value }))}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
@@ -319,7 +349,7 @@ export default function OpsPage() {
 
           <select
             value={filters.language ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, language: e.target.value }))}
+            onChange={(e) => updateFilters((f) => ({ ...f, language: e.target.value }))}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
@@ -333,7 +363,7 @@ export default function OpsPage() {
 
           <select
             value={filters.status ?? ""}
-            onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}
+            onChange={(e) => updateFilters((f) => ({ ...f, status: e.target.value }))}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
             className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
@@ -342,15 +372,32 @@ export default function OpsPage() {
             <option value="open">Open</option>
             <option value="reattempt_scheduled">Re-attempt Scheduled</option>
             <option value="address_updated">Address Updated</option>
-            <option value="prepaid">Prepaid</option>
-            <option value="rto_initiated">RTO Initiated</option>
+            <option value="prepaid_requested">Prepaid</option>
+            <option value="rto_confirmed">RTO Confirmed</option>
             <option value="opted_out">Opted Out</option>
           </select>
 
           <button
             type="button"
             onClick={() =>
-              setFilters((f) => ({
+              updateFilters((f) => ({
+                ...f,
+                needs_attention: f.needs_attention === "true" ? "" : "true",
+              }))
+            }
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition ${
+              filters.needs_attention === "true"
+                ? "border-violet-300 bg-violet-50 text-violet-800"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            Needs Attention
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              updateFilters((f) => ({
                 ...f,
                 escalated: f.escalated === "true" ? "" : "true",
               }))
@@ -367,7 +414,7 @@ export default function OpsPage() {
           <button
             type="button"
             onClick={() =>
-              setFilters((f) => ({
+              updateFilters((f) => ({
                 ...f,
                 opted_out: f.opted_out === "true" ? "" : "true",
               }))
@@ -384,7 +431,7 @@ export default function OpsPage() {
           {hasActiveFilters && (
             <button
               type="button"
-              onClick={() => setFilters({})}
+              onClick={() => updateFilters(() => ({}))}
               className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800"
             >
               <X className="h-3.5 w-3.5" />
@@ -402,7 +449,9 @@ export default function OpsPage() {
                 NDR Queue
               </span>
               <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                {items.length}
+                {pageMeta.total_matching > 0
+                  ? `${pageMeta.offset + 1}–${pageMeta.offset + items.length} of ${pageMeta.total_matching}`
+                  : "0"}
               </span>
             </div>
 
@@ -473,6 +522,33 @@ export default function OpsPage() {
                 })
               )}
             </div>
+            {(cursorStack.length > 1 || pageMeta.has_more) && (
+              <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50 px-3 py-2 text-[11px]">
+                <button
+                  type="button"
+                  disabled={cursorStack.length <= 1 || syncing}
+                  onClick={() => setCursorStack((s) => (s.length > 1 ? s.slice(0, -1) : s))}
+                  className="rounded border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <span className="text-slate-500">
+                  Page {cursorStack.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!pageMeta.has_more || !pageMeta.next_cursor || syncing}
+                  onClick={() => {
+                    if (pageMeta.next_cursor) {
+                      setCursorStack((s) => [...s, pageMeta.next_cursor]);
+                    }
+                  }}
+                  className="rounded border border-slate-200 bg-white px-2 py-1 font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Detail Pane */}

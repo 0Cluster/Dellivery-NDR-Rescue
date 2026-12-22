@@ -132,3 +132,45 @@ async def test_health_and_webhook_endpoints(db_session: AsyncSession):
         r2 = await client.post("/webhooks/tms", json=payload)
         assert r2.status_code == 200
         assert r2.json()["status"] == "duplicate"
+
+
+async def test_r18_proactive_opener_and_awb_collision_detection(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    from app.ingestion import AWBCollisionError
+    from app.models import Conversation, Message
+    from app.orchestrator import get_or_create_conversation
+    from app.scheduler import send_pending_openers
+
+    ev = _sample_event(awb="DLV_R18", ndr_id="NDR_R18", phone="9333333333")
+    res = await ingest_ndr_event(
+        db_session, ev, source="webhook", pepper=TEST_PEPPER, crypto=crypto_box
+    )
+    assert res.inserted is True
+    s = await db_session.get(Shipment, "DLV_R18")
+    assert s is not None and s.outreach_status == "pending"
+
+    # Proactive opener runs WITHOUT waiting for any customer page visit
+    sent_awbs = await send_pending_openers(db_session, tms_api_key="k1", crypto=crypto_box)
+    assert sent_awbs == ["DLV_R18"]
+    await db_session.refresh(s)
+    assert s.outreach_status == "sent"
+    assert s.first_opener_at is not None
+
+    # Running opener sweep again + chat open must create NO second conversation or opener!
+    assert await send_pending_openers(db_session, tms_api_key="k1", crypto=crypto_box) == []
+    _, dup_turn = await get_or_create_conversation(db_session, s, channel="web_chat", crypto=crypto_box)
+    assert dup_turn is None
+    convs = (await db_session.execute(select(Conversation).where(Conversation.awb == "DLV_R18"))).scalars().all()
+    assert len(convs) == 1
+    msgs = (await db_session.execute(select(Message).where(Message.conversation_id == convs[0].id))).scalars().all()
+    assert len(msgs) == 1
+
+    # Different ndr_id for same AWB must surface AWBCollisionError explicitly!
+    ev_collision = _sample_event(awb="DLV_R18", ndr_id="NDR_R18_DIFFERENT", phone="9333333333")
+    import pytest
+
+    with pytest.raises(AWBCollisionError):
+        await ingest_ndr_event(
+            db_session, ev_collision, source="poll", pepper=TEST_PEPPER, crypto=crypto_box
+        )

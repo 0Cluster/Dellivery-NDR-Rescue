@@ -12,9 +12,9 @@ from app.db import get_db_session
 from app.ingestion import ingest_ndr_event
 from app.llm_client import GeminiClient, LLMClientProtocol
 from app.models import Conversation, Shipment
-from app.orchestrator import handle_customer_message, start_conversation
+from app.orchestrator import get_or_create_conversation, handle_customer_message
 from app.security import CryptoBox, key_fingerprint
-from app.tms_client import TMSClient, TMSError
+from app.tms_client import TMSClient, TMSError, get_shared_tms_client
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +49,7 @@ def _ensure_eval_enabled() -> None:
 
 
 def get_eval_tms_client() -> TMSClient:
-    return TMSClient()
+    return get_shared_tms_client()
 
 
 def get_eval_llm_client() -> LLMClientProtocol:
@@ -93,6 +93,18 @@ async def eval_start_conversation(
     if "awb" not in ndr_event:
         ndr_event = dict(ndr_event, awb=body.awb)
 
+    tenant_ref = key_fingerprint(body.tms_api_key)
+    existing_shipment = await session.get(Shipment, body.awb)
+    if (
+        existing_shipment is not None
+        and existing_shipment.tms_tenant_ref
+        and existing_shipment.tms_tenant_ref != tenant_ref
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Shipment belongs to a different tenant.",
+        )
+
     try:
         await ingest_ndr_event(
             session,
@@ -100,7 +112,7 @@ async def eval_start_conversation(
             source="eval",
             pepper=settings.phone_hmac_pepper,
             crypto=crypto,
-            tenant_ref=key_fingerprint(body.tms_api_key),
+            tenant_ref=tenant_ref,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -109,13 +121,30 @@ async def eval_start_conversation(
     if shipment is None:
         raise HTTPException(status_code=404, detail=f"Shipment not found after ingest: {body.awb}")
 
-    turn = await start_conversation(
+    conv, turn = await get_or_create_conversation(
         session,
         shipment,
         channel="eval",
         tms_api_key=body.tms_api_key,
         crypto=crypto,
     )
+    if turn is None:
+        # Duplicate start on existing eval conversation: return existing opener without resending.
+        from sqlalchemy import select
+        from app.models import Message
+
+        first_msg = (
+            await session.execute(
+                select(Message.text)
+                .where(Message.conversation_id == conv.id, Message.sender == "agent")
+                .order_by(Message.created_at.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return EvalStartResponse(
+            conversation_id=conv.id,
+            messages=[EvalMessageItem(text=first_msg)] if first_msg else [],
+        )
     return EvalStartResponse(
         conversation_id=turn.conversation_id,
         messages=[EvalMessageItem(text=m["text"]) for m in turn.messages],

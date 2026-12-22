@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat_routes import get_chat_crypto, get_chat_llm_client, get_chat_tms_client
 from app.db import get_db_session
 from app.main import create_app
-from app.models import Conversation, CustomerOptOut, PendingWrite, Shipment, UsageLog
+from app.models import Conversation, CustomerOptOut, Message, PendingWrite, Shipment, UsageLog
 from app.ops_routes import get_ops_crypto, get_ops_tms_client
 from app.security import CryptoBox, compute_phone_hmac
 from app.tms_client import PerKeyRateLimiter, TMSClient
@@ -65,8 +65,21 @@ async def test_ops_metrics_filters_takeover_and_manual_reply_guards(
             s2,
             c1,
             c2,
+            Message(conversation_id="c-ops-1", sender="agent", text="Hi opener", masked_text="Hi opener"),
+            Message(conversation_id="c-ops-2", sender="agent", text="Namaste opener", masked_text="Namaste opener"),
             CustomerOptOut(phone_hmac=s2.phone_hmac, source_awb="OPS2", tms_opt_out_synced=True),
             UsageLog(conversation_id="c-ops-1", provider="gemini", model="gemini-2.5-flash", input_tokens=100, output_tokens=20, cost_inr=0.02),
+            PendingWrite(
+                action_intent_id="intent-ok-1",
+                idempotency_key="ndr-intent-ok-1",
+                awb="OPS1",
+                ndr_id="NDRO1",
+                conversation_id="c-ops-1",
+                action="reattempt",
+                payload_json={"date": "2026-12-22", "slot": "morning", "note": "ok"},
+                status="succeeded",
+                attempts=1,
+            ),
             PendingWrite(
                 action_intent_id="intent-escalated-1",
                 idempotency_key="ndr-intent-escalated-1",
@@ -226,3 +239,191 @@ async def test_customer_web_chat_uses_shared_orchestrator(db_session: AsyncSessi
             ).json()
             assert r2["state"] == "resolved"
             assert r2["outcome"] == "prepaid"
+
+
+async def test_manual_ops_message_masks_pii_and_enforces_anti_promise(db_session: AsyncSession):
+    crypto = CryptoBox(Fernet.generate_key().decode("utf-8"))
+    s = Shipment(
+        awb="OPS_SAFE",
+        ndr_id="NDR_OPS_SAFE",
+        brand="Snitch",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=599,
+        customer_name="Ananya Rao",
+        phone_hmac=compute_phone_hmac("9876543210", TEST_PEPPER),
+        customer_phone_enc=crypto.encrypt("+91 98765 43210"),
+        preferred_language="en",
+        address_json={"line1": "Flat 44 MG Road", "landmark": "Metro Gate", "city": "Bengaluru", "pincode": "560001"},
+        status="open",
+    )
+    c = Conversation(
+        id="c-ops-safe",
+        awb="OPS_SAFE",
+        phone_hmac=s.phone_hmac,
+        state="open",
+        language="en",
+        human_takeover=True,
+    )
+    db_session.add_all([s, c])
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    app.dependency_overrides[get_ops_crypto] = lambda: crypto
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-safe"
+    ) as client:
+        # Affirmative discount promise must be rejected
+        bad = await client.post(
+            "/api/ops/conversations/c-ops-safe/messages",
+            json={"text": "Sure, we can give you a 10% discount if you accept today."},
+        )
+        assert bad.status_code == 422
+
+        # Polite refusal explaining policy must be allowed
+        ok_refusal = await client.post(
+            "/api/ops/conversations/c-ops-safe/messages",
+            json={"text": "Sorry Ananya Rao, we cannot offer a discount. Call 987 654 3210 for Flat 44 MG Road."},
+        )
+        assert ok_refusal.status_code == 200
+
+        detail = (await client.get("/api/ops/shipments/OPS_SAFE")).json()
+        masked = detail["messages"][0]["masked_text"]
+        assert "Ananya Rao" not in masked
+        assert "987 654 3210" not in masked
+        assert "Flat 44 MG Road" not in masked
+
+
+async def test_r24_sql_filters_and_cursor_pagination_find_item_201(db_session: AsyncSession):
+    from datetime import datetime, timedelta, timezone
+
+    base_t = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    shipments = []
+    convs = []
+    for i in range(200):
+        awb = f"BULK{i:04d}"
+        shipments.append(
+            Shipment(
+                awb=awb,
+                ndr_id=f"NRB{i:04d}",
+                brand="Snitch",
+                reason_code="CUSTOMER_NOT_REACHABLE",
+                cod_amount=500,
+                preferred_language="en",
+                address_json={"city": "Mumbai"},
+                status="open",
+                updated_at=base_t - timedelta(minutes=i),
+            )
+        )
+    # 201st (oldest) item is the sole escalated Tamil case!
+    target = Shipment(
+        awb="BULK_TA_ESC",
+        ndr_id="NRB_TA_ESC",
+        brand="Mamaearth",
+        reason_code="ADDRESS_ISSUE",
+        cod_amount=899,
+        preferred_language="ta",
+        address_json={"city": "Chennai"},
+        status="open",
+        updated_at=base_t - timedelta(minutes=500),
+    )
+    shipments.append(target)
+    convs.append(
+        Conversation(
+            id="conv-ta-201",
+            awb="BULK_TA_ESC",
+            state="escalated",
+            outcome="no_reply",
+            language="ta",
+            updated_at=base_t - timedelta(minutes=500),
+        )
+    )
+    db_session.add_all(shipments + convs)
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-r24"
+    ) as client:
+        # Filter in SQL must find row 201 even when page limit=200
+        res = (await client.get("/api/ops/shipments?language=ta&escalated=true&limit=200")).json()
+        assert res["total_matching"] == 1
+        assert res["count"] == 1
+        assert res["items"][0]["awb"] == "BULK_TA_ESC"
+
+        # Walk all 201 rows via cursor pagination with zero duplicates/omissions
+        seen: list[str] = []
+        cursor = None
+        while True:
+            url = f"/api/ops/shipments?limit=50" + (f"&cursor={cursor}" if cursor else "")
+            page = (await client.get(url)).json()
+            assert page["total_matching"] == 201
+            seen.extend(i["awb"] for i in page["items"])
+            if not page["has_more"]:
+                break
+            cursor = page["next_cursor"]
+        assert len(seen) == 201
+        assert len(set(seen)) == 201
+        assert "BULK_TA_ESC" in seen
+
+
+async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_zero(
+    db_session: AsyncSession,
+):
+    s = Shipment(
+        awb="OPS_R25",
+        ndr_id="NDR_R25",
+        brand="Bewakoof",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=499,
+        preferred_language="en",
+        address_json={"city": "Pune"},
+        status="open",
+    )
+    c = Conversation(
+        id="c-r25",
+        awb="OPS_R25",
+        state="open",
+        language="en",
+    )
+    db_session.add_all([s, c])
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-r25"
+    ) as client:
+        # Attempt manual 'reattempt' closure without a confirmed TMS write -> 409!
+        blocked = await client.post(
+            "/api/ops/conversations/c-r25/resolve",
+            json={"outcome": "reattempt"},
+        )
+        assert blocked.status_code == 409
+
+        # Administrative closure is allowed, but contacted & rescued MUST remain zero!
+        ok_admin = await client.post(
+            "/api/ops/conversations/c-r25/resolve",
+            json={"outcome": "ops_resolved"},
+        )
+        assert ok_admin.status_code == 200
+
+        m = (await client.get("/api/ops/metrics")).json()
+        assert m["total_contacted"] == 0
+        assert m["rescued"] == 0
+        assert m["rescued_pct"] == 0.0
+        assert m["final_delivery_metrics"]["available"] is False

@@ -8,6 +8,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.config import Settings, get_settings
+from app.safety import sanitize_llm_context
 
 logger = logging.getLogger(__name__)
 
@@ -142,16 +143,17 @@ class GeminiClient:
         if not self.configured:
             return None
 
+        safe_context = sanitize_llm_context(masked_context)
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{self.model}:generateContent"
         )
         body = {
-            "systemInstruction": {"parts": [{"text": _build_system_prompt(masked_context)}]},
+            "systemInstruction": {"parts": [{"text": _build_system_prompt(safe_context)}]},
             "contents": [
                 {
                     "role": "user",
-                    "parts": [{"text": json.dumps(masked_context, ensure_ascii=False)}],
+                    "parts": [{"text": json.dumps(safe_context, ensure_ascii=False)}],
                 }
             ],
             "generationConfig": {
@@ -169,7 +171,7 @@ class GeminiClient:
             ) as client:
                 response = await client.post(
                     url,
-                    params={"key": self.api_key},
+                    headers={"x-goog-api-key": self.api_key},
                     json=body,
                 )
         except (httpx.TimeoutException, httpx.TransportError) as exc:

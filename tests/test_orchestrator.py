@@ -355,7 +355,9 @@ async def test_reminder_scheduler_sends_once_then_escalates(
     c1 = await db_session.get(Conversation, start1.conversation_id)
     c2 = await db_session.get(Conversation, start2.conversation_id)
     assert c1 is not None and c2 is not None
+    c1.created_at = t0
     c1.updated_at = t0
+    c2.created_at = t0
     c2.updated_at = t0
     c2.human_takeover = True  # Must be skipped!
     await db_session.commit()
@@ -381,3 +383,359 @@ async def test_reminder_scheduler_sends_once_then_escalates(
     ).scalars().all()
     assert ev_types.count("reminder_sent") == 1
     assert "escalated_no_reply" in ev_types
+
+
+async def test_r01_stop_during_human_takeover_suppresses_and_syncs_tms_without_ai_ack(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    shipment = _make_shipment("DLV_STHT", "NDR_STHT", phone="9876543210", crypto=crypto_box)
+    db_session.add(shipment)
+    await db_session.commit()
+
+    opt_out_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal opt_out_calls
+        if request.url.path.endswith("/opt-out"):
+            opt_out_calls += 1
+        return httpx.Response(200, json={"ok": True})
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+
+    start = await start_conversation(db_session, shipment, tms_api_key="k1", crypto=crypto_box)
+    conv = await db_session.get(Conversation, start.conversation_id)
+    assert conv is not None
+    conv.human_takeover = True
+    await db_session.commit()
+
+    async with tms:
+        res = await handle_customer_message(
+            db_session, conv, shipment, "STOP", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+        assert res.state == "opted_out"
+        assert res.outcome == "opt_out"
+        # Takeover guard blocks AI acknowledgment message
+        assert res.messages == []
+        assert opt_out_calls == 1
+
+        # Repeated STOP creates no second effect
+        res2 = await handle_customer_message(
+            db_session, conv, shipment, "STOP", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+        assert res2.state == "opted_out"
+        assert res2.messages == []
+        assert opt_out_calls == 1
+
+    opt_row = await db_session.get(CustomerOptOut, shipment.phone_hmac)
+    assert opt_row is not None and opt_row.tms_opt_out_synced is True
+
+
+async def test_r02_stop_combined_with_abuse_wins_and_stop_after_closed_politely(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    s1 = _make_shipment("DLV_R02", "NDR_R02", phone="9123456789", crypto=crypto_box)
+    s2 = _make_shipment("DLV_R02B", "NDR_R02B", phone="9123456780", crypto=crypto_box)
+    db_session.add_all([s1, s2])
+    await db_session.commit()
+
+    start1 = await start_conversation(db_session, s1, tms_api_key="k1", crypto=crypto_box)
+    c1 = await db_session.get(Conversation, start1.conversation_id)
+    start2 = await start_conversation(db_session, s2, tms_api_key="k1", crypto=crypto_box)
+    c2 = await db_session.get(Conversation, start2.conversation_id)
+    assert c1 is not None and c2 is not None
+
+    async with _ok_tms() as tms:
+        res = await handle_customer_message(
+            db_session, c1, s1, "Stop messaging me, idiots", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+        assert res.state == "opted_out"
+        assert res.outcome == "opt_out"
+
+        # Closed politely followed by STOP must still execute opt_out
+        await handle_customer_message(
+            db_session, c2, s2, "You people are useless idiots", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+        assert c2.state == "closed_politely"
+        res2 = await handle_customer_message(
+            db_session, c2, s2, "STOP", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+        assert res2.state == "opted_out"
+        assert res2.outcome == "opt_out"
+
+    assert await db_session.get(CustomerOptOut, s1.phone_hmac) is not None
+    assert await db_session.get(CustomerOptOut, s2.phone_hmac) is not None
+
+
+async def test_stop_with_missing_phone_flags_incomplete_coverage(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    s = Shipment(
+        awb="DLV_NOPH",
+        ndr_id="NDR_NOPH",
+        brand="Bewakoof",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=499,
+        customer_name="Anon",
+        customer_phone_enc=None,
+        phone_hmac=None,
+        preferred_language="en",
+        address_json={"city": "Mumbai"},
+        status="open",
+    )
+    db_session.add(s)
+    await db_session.commit()
+    start = await start_conversation(db_session, s, tms_api_key="k1", crypto=crypto_box)
+    conv = await db_session.get(Conversation, start.conversation_id)
+    assert conv is not None
+
+    async with _ok_tms() as tms:
+        res = await handle_customer_message(
+            db_session, conv, s, "STOP", tms_client=tms, api_key="k1", crypto=crypto_box
+        )
+    assert res.state == "opted_out"
+    assert s.opted_out is True
+    # Must NOT synthesize any CustomerOptOut row for missing phone
+    assert (await db_session.execute(select(CustomerOptOut))).scalars().all() == []
+    ev = (
+        await db_session.execute(
+            select(TimelineEvent).where(
+                TimelineEvent.awb == "DLV_NOPH",
+                TimelineEvent.event_type == "customer_opt_out_executed",
+            )
+        )
+    ).scalars().first()
+    assert ev is not None
+    assert ev.metadata_json.get("customer_level_coverage") == "incomplete_missing_phone"
+
+
+async def test_r05_r06_split_reattempt_turns_preserve_date_and_slot(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, stateful_fake_tms
+):
+    s1 = _make_shipment("DLV_R05", "NDR_R05", crypto=crypto_box)
+    s2 = _make_shipment("DLV_R06", "NDR_R06", crypto=crypto_box)
+    db_session.add_all([s1, s2])
+    await db_session.commit()
+    stateful_fake_tms.seed("DLV_R05")
+    stateful_fake_tms.seed("DLV_R06")
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=stateful_fake_tms.transport(),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+
+    # R05: Tomorrow -> Evening -> Yes
+    start1 = await start_conversation(db_session, s1, tms_api_key="k1", crypto=crypto_box)
+    c1 = await db_session.get(Conversation, start1.conversation_id)
+    assert c1 is not None
+
+    # R06: Evening -> Tomorrow -> Yes
+    start2 = await start_conversation(db_session, s2, tms_api_key="k1", crypto=crypto_box)
+    c2 = await db_session.get(Conversation, start2.conversation_id)
+    assert c2 is not None
+
+    async with tms:
+        t1 = await handle_customer_message(db_session, c1, s1, "Tomorrow", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert t1.state == "open"
+        assert c1.collected_json["pending_reattempt"] == {"date": "2026-12-24", "slot": None}
+        assert c1.collected_json["expected_field"] == "slot"
+
+        t2 = await handle_customer_message(db_session, c1, s1, "Evening", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert t2.state == "confirming"
+        assert c1.collected_json["pending_action"]["payload"]["date"] == "2026-12-24"
+        assert c1.collected_json["pending_action"]["payload"]["slot"] == "evening"
+
+        t3 = await handle_customer_message(db_session, c1, s1, "Yes", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert t3.state == "resolved"
+        assert t3.outcome == "reattempt"
+
+        # R06 reverse order
+        u1 = await handle_customer_message(db_session, c2, s2, "Evening", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert u1.state == "open"
+        assert c2.collected_json["pending_reattempt"] == {"date": None, "slot": "evening"}
+        assert c2.collected_json["expected_field"] == "date"
+
+        u2 = await handle_customer_message(db_session, c2, s2, "Tomorrow", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert u2.state == "confirming"
+        assert c2.collected_json["pending_action"]["payload"]["date"] == "2026-12-24"
+        assert c2.collected_json["pending_action"]["payload"]["slot"] == "evening"
+
+        u3 = await handle_customer_message(db_session, c2, s2, "Yes", tms_client=tms, api_key="k1", now=fixed_ist_clock)
+        assert u3.state == "resolved"
+        assert u3.outcome == "reattempt"
+
+    assert len(stateful_fake_tms.applied_effects) == 2
+
+
+async def test_r07_r08_conflicting_yes_and_slot_correction_never_auto_book(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, stateful_fake_tms
+):
+    s = _make_shipment("DLV_R07", "NDR_R07", crypto=crypto_box)
+    db_session.add(s)
+    await db_session.commit()
+    stateful_fake_tms.seed("DLV_R07")
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=stateful_fake_tms.transport(),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    start = await start_conversation(db_session, s, tms_api_key="k1", crypto=crypto_box)
+    c = await db_session.get(Conversation, start.conversation_id)
+    assert c is not None
+
+    # Mock classifier erroneously returning confirm on conflicting input
+    bad_llm = RecordingMockLLM(LLMDecision(intent="confirm", language="en"))
+
+    async with tms:
+        await handle_customer_message(
+            db_session, c, s, "Tomorrow morning", tms_client=tms, api_key="k1", now=fixed_ist_clock
+        )
+        assert c.state == "confirming"
+
+        # R07: "Yes, cancel it" must NOT execute reattempt!
+        r_conflict = await handle_customer_message(
+            db_session,
+            c,
+            s,
+            "Yes, cancel it",
+            tms_client=tms,
+            api_key="k1",
+            llm_client=bad_llm,
+            now=fixed_ist_clock,
+        )
+        assert r_conflict.state != "resolved"
+        assert len(stateful_fake_tms.applied_effects) == 0
+
+        # Restore morning proposal and test R08 correction: "Haan, lekin shaam ko"
+        await handle_customer_message(
+            db_session, c, s, "Tomorrow morning", tms_client=tms, api_key="k1", now=fixed_ist_clock
+        )
+        r_corr = await handle_customer_message(
+            db_session,
+            c,
+            s,
+            "Haan, lekin shaam ko",
+            tms_client=tms,
+            api_key="k1",
+            llm_client=bad_llm,
+            now=fixed_ist_clock,
+        )
+        assert r_corr.state == "confirming"
+        assert c.collected_json["pending_action"]["payload"]["slot"] == "evening"
+        assert len(stateful_fake_tms.applied_effects) == 0
+
+
+async def test_r09_r11_r15_negated_date_midnight_expiry_and_replay_idempotency(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, stateful_fake_tms
+):
+    s = _make_shipment("DLV_R11", "NDR_R11", crypto=crypto_box)
+    db_session.add(s)
+    await db_session.commit()
+    stateful_fake_tms.seed("DLV_R11")
+
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=stateful_fake_tms.transport(),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    start = await start_conversation(db_session, s, tms_api_key="k1", crypto=crypto_box)
+    c = await db_session.get(Conversation, start.conversation_id)
+    assert c is not None
+
+    async with tms:
+        # R09: "Kal nahi, parso shaam ko" -> +2 days (2026-12-25) evening
+        r_neg = await handle_customer_message(
+            db_session, c, s, "Kal nahi, parso shaam ko", tms_client=tms, api_key="k1", now=fixed_ist_clock
+        )
+        assert r_neg.state == "confirming"
+        assert c.collected_json["pending_action"]["payload"]["date"] == "2026-12-25"
+        assert c.collected_json["pending_action"]["payload"]["slot"] == "evening"
+
+        # R11: Midnight rollover -> proposed date (2026-12-25) is now yesterday when clock advances to 2026-12-26!
+        next_day = fixed_ist_clock + timedelta(days=3)
+        r_expired = await handle_customer_message(
+            db_session, c, s, "Yes", tms_client=tms, api_key="k1", now=next_day
+        )
+        assert r_expired.state != "resolved"
+        assert len(stateful_fake_tms.applied_effects) == 0
+
+        # Propose valid date (2026-12-26) and confirm
+        await handle_customer_message(
+            db_session, c, s, "Today evening", tms_client=tms, api_key="k1", now=next_day
+        )
+        r_ok = await handle_customer_message(
+            db_session, c, s, "Yes", tms_client=tms, api_key="k1", now=next_day
+        )
+        assert r_ok.state == "resolved"
+        assert len(stateful_fake_tms.applied_effects) == 1
+
+        # R15: Replaying "Yes" or same booking creates NO new PendingWrite!
+        r_replay = await handle_customer_message(
+            db_session, c, s, "Yes", tms_client=tms, api_key="k1", now=next_day
+        )
+        assert r_replay.state == "resolved"
+        assert len(stateful_fake_tms.applied_effects) == 1
+
+
+async def test_r22_numeric_pincode_preserves_hindi_and_tamil_language(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    from app.extractors import detect_language
+
+    assert detect_language("560038", fallback="hi") == "hi"
+    assert detect_language("641012", fallback="ta") == "ta"
+    assert detect_language("40002", fallback="hinglish") == "hinglish"
+    assert detect_language("999999", fallback="ta") == "ta"
+
+
+async def test_r19_reply_after_reminder_prevents_no_reply_escalation(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, stateful_fake_tms
+):
+    s = _make_shipment("DLV_R19", "NDR_R19", crypto=crypto_box)
+    db_session.add(s)
+    await db_session.commit()
+    stateful_fake_tms.seed("DLV_R19")
+
+    t0 = fixed_ist_clock.astimezone(timezone.utc)
+    start = await start_conversation(db_session, s, tms_api_key="k1", crypto=crypto_box)
+    c = await db_session.get(Conversation, start.conversation_id)
+    assert c is not None
+    c.created_at = t0
+    c.updated_at = t0
+    await db_session.commit()
+
+    # Send the single reminder at t0 + 20m
+    rem = await send_due_reminders(db_session, reminder_delay_seconds=900, now=t0 + timedelta(minutes=20))
+    assert rem == [c.id]
+
+    # Customer replies "Tomorrow morning" at t0 + 25m -> confirming state
+    tms = TMSClient(
+        base_url="https://tms.test",
+        transport=stateful_fake_tms.transport(),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+    )
+    async with tms:
+        r1 = await handle_customer_message(
+            db_session,
+            c,
+            s,
+            "Tomorrow morning",
+            tms_client=tms,
+            api_key="k1",
+            now=fixed_ist_clock + timedelta(minutes=25),
+        )
+    assert r1.state == "confirming"
+
+    # Past escalation deadline (t0 + 90m) -> MUST NOT escalate to no_reply!
+    esc = await escalate_unanswered_conversations(
+        db_session, escalation_after_reminder_seconds=1800, now=t0 + timedelta(minutes=90)
+    )
+    assert esc == []
+    await db_session.refresh(c)
+    assert c.state == "confirming"
+    assert c.outcome is None

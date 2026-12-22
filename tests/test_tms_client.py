@@ -8,10 +8,16 @@ from app.tms_client import PerKeyRateLimiter, TMSAmbiguousWriteError, TMSClient,
 
 async def test_429_respects_retry_after_and_succeeds():
     calls = 0
+    now = 100.0
     sleeps: list[float] = []
 
+    def fake_clock() -> float:
+        return now
+
     async def fake_sleep(seconds: float) -> None:
+        nonlocal now
         sleeps.append(seconds)
+        now += seconds
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
@@ -20,8 +26,12 @@ async def test_429_respects_retry_after_and_succeeds():
             return httpx.Response(429, headers={"Retry-After": "2.5"}, json={"error": "rate_limit"})
         return httpx.Response(200, json={"items": [], "next_page": None})
 
+    limiter = PerKeyRateLimiter(
+        max_requests_per_minute=25, clock_fn=fake_clock, sleep_fn=fake_sleep
+    )
     client = TMSClient(
         base_url="https://tms.test",
+        rate_limiter=limiter,
         transport=httpx.MockTransport(handler),
         sleep_fn=fake_sleep,
         max_retries=2,
@@ -32,7 +42,7 @@ async def test_429_respects_retry_after_and_succeeds():
 
     assert data["next_page"] is None
     assert calls == 2
-    assert sleeps == [2.5]
+    assert sleeps == [pytest.approx(2.5)]
 
 
 async def test_500_burst_retries_and_succeeds():
@@ -181,3 +191,92 @@ async def test_write_timeout_raises_ambiguous_write_error():
 
     assert exc_info.value.ambiguous is True
     assert calls == 3
+
+
+async def test_r17_retry_after_45_honored_and_shared_across_requests():
+    now = 100.0
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now
+
+    async def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        sleeps.append(seconds)
+        now += seconds
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "45"}, json={"error": "rate_limit"})
+        return httpx.Response(200, json={"items": [], "next_page": None})
+
+    limiter = PerKeyRateLimiter(max_requests_per_minute=25, clock_fn=fake_clock, sleep_fn=fake_sleep)
+    client = TMSClient(
+        base_url="https://tms.test",
+        rate_limiter=limiter,
+        transport=httpx.MockTransport(handler),
+        sleep_fn=fake_sleep,
+        max_retries=2,
+        max_retry_after_seconds=60.0,
+    )
+    async with client:
+        data = await client.get_ndr_page(api_key="tenant-a")
+        assert data["next_page"] is None
+        # Tenant-b must remain unaffected by tenant-a's cooldown
+        waited_b = await limiter.acquire("tenant-b")
+        assert waited_b == 0.0
+
+    assert calls == 2
+    assert sleeps[0] == pytest.approx(45.0)
+
+
+async def test_r13_timeout_followed_by_409_preserves_ambiguity():
+    calls = 0
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadTimeout("dropped response", request=request)
+        return httpx.Response(409, json={"error": "duplicate_conflict"})
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        sleep_fn=fake_sleep,
+        max_retries=2,
+    )
+    async with client:
+        with pytest.raises(TMSAmbiguousWriteError) as exc_info:
+            await client.schedule_reattempt(
+                "AWB_CONFLICT",
+                date="2026-12-24",
+                slot="evening",
+                note="confirmed",
+                api_key="tenant-a",
+                idempotency_key="ndr-conflict-1",
+            )
+    assert exc_info.value.ambiguous is True
+
+
+async def test_r26_get_ndr_by_awb_never_returns_mismatched_awb():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"items": [{"awb": "OTHER_AWB", "ndr_id": "NDR_OTHER"}], "next_page": None},
+        )
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=100),
+    )
+    async with client:
+        assert await client.get_ndr_by_awb("REQUESTED_AWB", api_key="tenant-a") is None

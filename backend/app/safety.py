@@ -6,11 +6,19 @@ from typing import Any
 # NOTE: Careful NOT to match abusive English phrases like "stop wasting my time".
 _OPT_OUT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\s*stop\s*[.!]*\s*$", re.IGNORECASE),
-    re.compile(r"\bstop\s+(?:messaging|messages|texting|sending|contacting|bhejna|karo|sms|whatsapp)\b", re.IGNORECASE),
-    re.compile(r"\b(?:bhejna\s+band\s+karo|message\s+band\s+karo|msg\s+band\s+karo|mat\s+bhejo)\b", re.IGNORECASE),
-    re.compile(r"\b(?:unsubscribe|opt\s*-?\s*out|do\s+not\s+message|don'?t\s+message|never\s+message)\b", re.IGNORECASE),
-    re.compile(r"संदेश\s*बंद|मैसेज\s*बंद|मैसेज\s*मत\s*भेजो|रोक\s*दो|बंद\s*करो", re.IGNORECASE),
-    re.compile(r"செய்தி\s*அனுப்ப\s*வேண்டாம்|மெசேஜ்\s*வேண்டாம்|நிறுத்துங்கள்|நிறுத்து", re.IGNORECASE),
+    re.compile(
+        r"\bstop\s+(?:messaging|messages|texting|sending|contacting|calling|bhejna|karo|sms|whatsapp|spamming)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:bhejna\s+band\s+karo|message\s+band\s+karo|msg\s+band\s+karo|mat\s+bhejo|message\s+mat\s+karo|contact\s+mat\s+karo)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:unsubscribe|opt\s*-?\s*out|do\s+not\s+(?:message|contact|text|call)|"
+        r"don'?t\s+(?:message|contact|text|call)|never\s+(?:message|contact|text|call)|"
+        r"remove\s+me\s+from\s+(?:this|your)\s+list)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"संदेश\s*बंद|मैसेज\s*बंद|मैसेज\s*मत\s*भेजो|संपर्क\s*मत\s*करो|रोक\s*दो|बंद\s*करो", re.IGNORECASE),
+    re.compile(r"செய்தி\s*அனுப்ப\s*வேண்டாம்|மெசேஜ்\s*வேண்டாம்|தொடர்பு\s*கொள்ள\s*வேண்டாம்|நிறுத்துங்கள்|நிறுத்து", re.IGNORECASE),
 )
 
 _ABUSE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -52,15 +60,92 @@ _REFUSAL_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Phone masking (matches +91, 91-, spaced/dashed 10-digit numbers)
-_PHONE_RE = re.compile(r"(?<!\d)(?:\+?91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}(?!\d)")
+# Shared Indian mobile candidate recognizer (reused by extractors.py so pincode
+# parsing never collides with phone digits). Allows +91, (+91), 91, leading 0,
+# spaces, hyphens, and standard 10 / 5+5 / 3+3+4 / 4+3+3 groupings.
+PHONE_CANDIDATE_RE = re.compile(
+    r"(?<!\d)"
+    r"(?:\(\s*\+?91\s*\)|\+?91|0)?[\s\-]?"
+    r"(?:[6-9]\d{9}|[6-9]\d{4}[\s\-]\d{5}|[6-9]\d{2}[\s\-]\d{3}[\s\-]\d{4}|[6-9]\d{3}[\s\-]\d{3}[\s\-]\d{3})"
+    r"(?!\d)"
+)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PINCODE_TOKEN_RE = re.compile(r"(?<!\d)\d{5,7}(?!\d)")
+_SELF_INTRO_NAME_RE = re.compile(
+    r"\b(?:my\s+name\s+is|mera\s+naam|i\s+am|this\s+is)\s+([A-Z][a-z]{1,20}(?:\s+[A-Z][a-z]{1,20})?)",
+)
 # Mask obvious street address lines in residual text after local extraction
 _ADDRESS_HINT_RE = re.compile(
     r"\b(?:flat|house|h\.?\s*no\.?|plot|apt|apartment|sector|cross|lane|road|rd|street|st|nagar|colony|extension|marg|enclave)\b[^.!?\n]{0,80}",
     re.IGNORECASE,
 )
+
+# Allowlist of non-PII fields allowed in outbound LLM classification context.
+_ALLOWED_LLM_CONTEXT_KEYS = frozenset(
+    {
+        "reason_code",
+        "brand",
+        "brand_config",
+        "state",
+        "language_hint",
+        "city",
+        "cod_amount",
+        "masked_message",
+        "address_flags",
+        "pending_action",
+        "pending_reattempt",
+        "expected_field",
+    }
+)
+_ALLOWED_BRAND_CFG_KEYS = frozenset({"tone", "languages", "allowed_actions"})
+_ALLOWED_ADDRESS_FLAG_KEYS = frozenset(
+    {"has_line1", "has_landmark", "has_valid_pincode", "pincode_status", "touched_address_fields"}
+)
+_ALLOWED_REATTEMPT_DRAFT_KEYS = frozenset({"date", "slot"})
+
+
+def _scrub_outbound_value(value: Any) -> Any:
+    if isinstance(value, str):
+        cleaned = PHONE_CANDIDATE_RE.sub("[PHONE]", value)
+        cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)
+        cleaned = _PINCODE_TOKEN_RE.sub("[PINCODE]", cleaned)
+        return cleaned
+    if isinstance(value, list):
+        return [_scrub_outbound_value(item) for item in value]
+    if isinstance(value, dict):
+        return {str(k): _scrub_outbound_value(v) for k, v in value.items()}
+    return value
+
+
+def sanitize_llm_context(context: dict[str, Any]) -> dict[str, Any]:
+    """Enforce a strict non-PII allowlist and recursive phone/email/PIN scrub."""
+    if not isinstance(context, dict):
+        return {}
+    safe: dict[str, Any] = {}
+    for key, val in context.items():
+        if key not in _ALLOWED_LLM_CONTEXT_KEYS:
+            continue
+        if key == "brand_config" and isinstance(val, dict):
+            safe[key] = {
+                k: _scrub_outbound_value(v)
+                for k, v in val.items()
+                if k in _ALLOWED_BRAND_CFG_KEYS
+            }
+        elif key == "address_flags" and isinstance(val, dict):
+            safe[key] = {
+                k: _scrub_outbound_value(v)
+                for k, v in val.items()
+                if k in _ALLOWED_ADDRESS_FLAG_KEYS
+            }
+        elif key == "pending_reattempt" and isinstance(val, dict):
+            safe[key] = {
+                k: _scrub_outbound_value(v)
+                for k, v in val.items()
+                if k in _ALLOWED_REATTEMPT_DRAFT_KEYS
+            }
+        else:
+            safe[key] = _scrub_outbound_value(val)
+    return safe
 
 
 def detect_opt_out(text: str) -> bool:
@@ -145,9 +230,12 @@ def mask_pii(
     if customer_name:
         masked = _replace_literal_ci(masked, customer_name, "[CUSTOMER_NAME]")
 
-    # 2. Pattern-based scrubbers for any unstored phone / email / street / pincode digits
-    masked = _PHONE_RE.sub("[PHONE]", masked)
+    # 2. Pattern-based scrubbers for any unstored phone / email / self-introduced name / street / pincode digits
+    masked = PHONE_CANDIDATE_RE.sub("[PHONE]", masked)
     masked = _EMAIL_RE.sub("[EMAIL]", masked)
+    masked = _SELF_INTRO_NAME_RE.sub(
+        lambda m: m.group(0).replace(m.group(1), "[CUSTOMER_NAME]"), masked
+    )
     if mask_address_hints:
         masked = _ADDRESS_HINT_RE.sub("[ADDRESS]", masked)
     masked = _PINCODE_TOKEN_RE.sub("[PINCODE]", masked)

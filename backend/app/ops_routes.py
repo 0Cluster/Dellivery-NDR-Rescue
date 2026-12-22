@@ -1,24 +1,29 @@
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import statistics
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.brand_configs import (
     SUPPORTED_LANGUAGES,
     TMS_ACTIONS,
+    get_brand_config,
     normalize_action_list,
     normalize_language_list,
     seed_brand_configs,
 )
 from app.config import get_settings
+from app.date_utils import VALID_SLOTS, resolve_reattempt_date
 from app.db import get_db_session
+from app.extractors import is_valid_pincode_format
 from app.ingestion import is_customer_opted_out
 from app.models import (
     BrandConfig,
@@ -31,8 +36,9 @@ from app.models import (
     VoiceCall,
     utcnow,
 )
+from app.safety import mask_pii, violates_anti_promise
 from app.security import CryptoBox
-from app.tms_client import TMSClient
+from app.tms_client import TMSClient, get_shared_tms_client
 from app.voice_service import (
     VoiceFallbackError,
     VoiceProvider,
@@ -40,13 +46,22 @@ from app.voice_service import (
     serialize_voice_call,
     trigger_voice_fallback,
 )
-from app.write_executor import retry_pending_write
+from app.write_executor import execute_confirmed_action, retry_pending_write
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 
 _RESCUED_OUTCOMES = ("reattempt", "address_update", "prepaid")
+_RESCUED_WRITE_ACTIONS = ("reattempt", "address", "payment_mode")
+_ACTION_REQUIRED_OUTCOMES = ("reattempt", "address_update", "prepaid", "rto", "opt_out")
+_OUTCOME_TO_WRITE_ACTION = {
+    "reattempt": "reattempt",
+    "address_update": "address",
+    "prepaid": "payment_mode",
+    "rto": "rto",
+    "opt_out": "opt_out",
+}
 
 
 class TakeoverRequest(BaseModel):
@@ -64,6 +79,20 @@ class ResolveRequest(BaseModel):
     actor: str = Field(default="ops_agent", min_length=1, max_length=64)
 
 
+class OpsActionRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=32)  # reattempt | address | payment_mode | rto
+    confirmed: bool = Field(default=False)
+    date: str | None = None
+    slot: str | None = None
+    note: str | None = None
+    line1: str | None = None
+    landmark: str | None = None
+    city: str | None = None
+    pincode: str | None = None
+    reason: str | None = None
+    actor: str = Field(default="ops_agent", min_length=1, max_length=64)
+
+
 class BrandConfigUpdateRequest(BaseModel):
     tone: str = Field(..., min_length=1, max_length=64)
     allowed_actions: list[str] = Field(default_factory=list)
@@ -72,7 +101,7 @@ class BrandConfigUpdateRequest(BaseModel):
 
 
 def get_ops_tms_client() -> TMSClient:
-    return TMSClient()
+    return get_shared_tms_client()
 
 
 def get_ops_crypto() -> CryptoBox:
@@ -181,33 +210,173 @@ async def update_brand_config(
     return _serialize_brand_config(row)
 
 
-@router.get("/metrics")
-async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
-    """Live KPI strip + honest actual pilot web-chat/LLM cost (no hypothetical WA fees mixed in)."""
-    total_shipments = int(
-        (await session.execute(select(func.count(Shipment.awb)))).scalar() or 0
-    )
-    convs = (await session.execute(select(Conversation))).scalars().all()
-    opted_out_shipments = int(
-        (await session.execute(select(func.count(Shipment.awb)).where(Shipment.opted_out.is_(True)))).scalar()
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _encode_cursor(offset: int) -> str:
+    raw = json.dumps({"o": max(0, int(offset))}).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(cursor: str | None) -> int:
+    if not cursor:
+        return 0
+    try:
+        padded = cursor + "=" * ((4 - len(cursor) % 4) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        return max(0, int(data.get("o", 0)))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+@router.get("/diagnostics")
+async def ops_diagnostics(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
+    """Safe, non-PII operational diagnostics (no keys, phones, raw addresses, or prompts)."""
+    from app.main import RUNTIME_STATUS
+
+    settings = get_settings()
+    pending_count = int(
+        (
+            await session.execute(
+                select(func.count(PendingWrite.action_intent_id)).where(
+                    PendingWrite.status == "pending"
+                )
+            )
+        ).scalar()
         or 0
     )
+    escalated_writes = int(
+        (
+            await session.execute(
+                select(func.count(PendingWrite.action_intent_id)).where(
+                    PendingWrite.status == "escalated"
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    reconciled_writes = int(
+        (
+            await session.execute(
+                select(func.count(PendingWrite.action_intent_id)).where(
+                    PendingWrite.status == "reconciled"
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    oldest_pending = (
+        await session.execute(
+            select(func.min(PendingWrite.created_at)).where(PendingWrite.status == "pending")
+        )
+    ).scalar_one_or_none()
+    oldest_pending_age_sec = (
+        round((utcnow() - _as_utc(oldest_pending)).total_seconds(), 1)
+        if oldest_pending is not None
+        else None
+    )
+    pending_openers = int(
+        (
+            await session.execute(
+                select(func.count(Shipment.awb)).where(Shipment.outreach_status == "pending")
+            )
+        ).scalar()
+        or 0
+    )
+    return {
+        "scheduler": dict(RUNTIME_STATUS),
+        "pending_writes_count": pending_count,
+        "oldest_pending_write_age_seconds": oldest_pending_age_sec,
+        "escalated_writes_count": escalated_writes,
+        "reconciled_writes_count": reconciled_writes,
+        "pending_openers_count": pending_openers,
+        "voice_mode": (settings.voice_provider if settings.enable_voice_fallback else "disabled"),
+        "gemini_configured": bool(settings.gemini_api_key),
+        "synced_at": _iso(utcnow()),
+    }
 
-    total_contacted = len(convs)
-    resolved_convs = [c for c in convs if c.state == "resolved"]
-    rescued_convs = [c for c in convs if c.outcome in _RESCUED_OUTCOMES]
-    escalated_convs = [c for c in convs if c.state == "escalated"]
-    takeover_convs = [c for c in convs if c.human_takeover]
+
+@router.get("/metrics")
+async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
+    """Evidence-backed KPI strip counting distinct NDRs, with honest pilot vs projected WA ₹."""
+    shipments = (await session.execute(select(Shipment))).scalars().all()
+    total_shipments = len(shipments)
+    opted_out_shipments = sum(1 for s in shipments if s.opted_out)
+
+    convs = (await session.execute(select(Conversation))).scalars().all()
+    # Count distinct AWBs with real persisted outbound / inbound messages.
+    outbound_awbs = set(
+        (
+            await session.execute(
+                select(Conversation.awb)
+                .join(Message, Message.conversation_id == Conversation.id)
+                .where(Message.sender.in_(("agent", "ops")))
+                .distinct()
+            )
+        ).scalars().all()
+    )
+    reached_awbs = set(
+        (
+            await session.execute(
+                select(Conversation.awb)
+                .join(Message, Message.conversation_id == Conversation.id)
+                .where(Message.sender == "customer")
+                .distinct()
+            )
+        ).scalars().all()
+    )
+
+    # Verified rescues: unique NDR with succeeded/reconciled reattempt/address/payment_mode
+    # write, EXCLUDING any NDR with a superseding confirmed RTO!
+    confirmed_writes = (
+        await session.execute(
+            select(PendingWrite)
+            .where(PendingWrite.status.in_(("succeeded", "reconciled")))
+            .order_by(PendingWrite.created_at.asc(), PendingWrite.action_intent_id.asc())
+        )
+    ).scalars().all()
+    latest_outcome_by_awb: dict[str, str] = {}
+    for pw in confirmed_writes:
+        if pw.action in _RESCUED_WRITE_ACTIONS or pw.action == "rto":
+            latest_outcome_by_awb[pw.awb] = pw.action
+    rescued_awbs = {
+        awb for awb, act in latest_outcome_by_awb.items() if act in _RESCUED_WRITE_ACTIONS
+    }
+
+    total_contacted = len(outbound_awbs)
+    total_reached = len(reached_awbs & outbound_awbs)
+    reach_rate_pct = round((total_reached / total_contacted) * 100.0, 1) if total_contacted else 0.0
+
+    resolved_awbs = {c.awb for c in convs if c.state == "resolved"}
+    escalated_awbs = {c.awb for c in convs if c.state == "escalated"}
+    takeover_awbs = {c.awb for c in convs if c.human_takeover}
+
+    # Outreach SLA: first eligible opener within 30 minutes of attempted_at.
+    sla_eligible = 0
+    sla_met = 0
+    for s in shipments:
+        if s.opted_out or s.outreach_status == "skipped_eval":
+            continue
+        if s.attempted_at and s.first_opener_at:
+            diff_sec = (_as_utc(s.first_opener_at) - _as_utc(s.attempted_at)).total_seconds()
+            if diff_sec >= 0:
+                sla_eligible += 1
+                if diff_sec <= 1800:
+                    sla_met += 1
+    outreach_sla_pct = round((sla_met / sla_eligible) * 100.0, 1) if sla_eligible else None
 
     ttr_minutes: list[float] = []
     for c in convs:
         if c.resolved_at and c.created_at:
-            diff_sec = (c.resolved_at - c.created_at).total_seconds()
+            diff_sec = (_as_utc(c.resolved_at) - _as_utc(c.created_at)).total_seconds()
             if diff_sec >= 0:
                 ttr_minutes.append(diff_sec / 60.0)
 
     median_ttr = round(statistics.median(ttr_minutes), 1) if ttr_minutes else None
-    rescued_count = len(rescued_convs)
+    rescued_count = len(rescued_awbs)
     rescued_pct = round((rescued_count / total_contacted) * 100.0, 1) if total_contacted else 0.0
 
     actual_llm_cost_inr = float(
@@ -266,14 +435,24 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
     return {
         "total_shipments": total_shipments,
         "total_contacted": total_contacted,
-        "resolved": len(resolved_convs),
+        "reached": total_reached,
+        "reach_rate_pct": reach_rate_pct,
+        "resolved": len(resolved_awbs),
         "rescued": rescued_count,
+        "verified_rescues": rescued_count,
         "rescued_pct": rescued_pct,
-        "escalated": len(escalated_convs),
+        "outreach_sla_pct": outreach_sla_pct,
+        "outreach_sla_met": sla_met,
+        "outreach_sla_eligible": sla_eligible,
+        "escalated": len(escalated_awbs),
         "escalated_writes": pending_escalated,
         "opted_out": opted_out_shipments,
-        "human_takeover_active": len(takeover_convs),
+        "human_takeover_active": len(takeover_awbs),
         "median_time_to_resolve_minutes": median_ttr,
+        "final_delivery_metrics": {
+            "available": False,
+            "reason": "Final delivery outcome cohort feed not available in sandbox pilot.",
+        },
         # Honest pilot cost reporting (Track B G1): actual web-chat pilot spend is
         # always separated from the hypothetical WhatsApp Business API projection.
         "actual_pilot_llm_cost_inr": round(actual_llm_cost_inr, 4),
@@ -292,8 +471,9 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         "cost_scope_note": (
             "Actual pilot = web-chat LLM usage_logs + configured monthly infra + actual "
             "voice fallback per-call voice_calls.cost_inr (shown separately), amortized "
-            "across rescued shipments. Projected WhatsApp = hypothetical Business API "
-            "session fee range added separately; never mixed into actual pilot spend."
+            "across verified rescued NDRs (succeeded/reconciled reattempt, address, or "
+            "prepaid write, excluding superseding RTO). Projected WhatsApp = hypothetical "
+            "Business API session fee range added separately."
         ),
     }
 
@@ -306,11 +486,36 @@ async def list_shipments(
     language: str | None = Query(default=None),
     escalated: bool | None = Query(default=None),
     opted_out: bool | None = Query(default=None),
+    needs_attention: bool | None = Query(default=None),
     q: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=500),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    stmt = select(Shipment).order_by(desc(Shipment.updated_at))
+    # Latest conversation per shipment via deterministic tie-breaker (updated_at DESC, id DESC)
+    latest_conv_id_subq = (
+        select(Conversation.id)
+        .where(Conversation.awb == Shipment.awb)
+        .order_by(desc(Conversation.updated_at), desc(Conversation.id))
+        .limit(1)
+        .correlate(Shipment)
+        .scalar_subquery()
+    )
+    uncertain_write_exists = (
+        select(PendingWrite.action_intent_id)
+        .where(
+            PendingWrite.awb == Shipment.awb,
+            PendingWrite.status.in_(("pending", "escalated")),
+        )
+        .correlate(Shipment)
+        .exists()
+    )
+
+    stmt = select(Shipment, Conversation).outerjoin(
+        Conversation, Conversation.id == latest_conv_id_subq
+    )
+
+    # Apply ALL filters IN SQL BEFORE limit/offset so row 201+ is always reachable!
     if reason_code:
         stmt = stmt.where(Shipment.reason_code == reason_code)
     if status:
@@ -322,44 +527,54 @@ async def list_shipments(
     if q:
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(or_(Shipment.awb.ilike(pattern), Shipment.ndr_id.ilike(pattern)))
+    if language:
+        stmt = stmt.where(
+            func.coalesce(Conversation.language, Shipment.preferred_language, "en") == language
+        )
+    if escalated is True:
+        stmt = stmt.where(Conversation.state == "escalated")
+    elif escalated is False:
+        stmt = stmt.where(
+            or_(Conversation.id.is_(None), Conversation.state != "escalated")
+        )
+    if needs_attention is True:
+        stmt = stmt.where(
+            or_(
+                Conversation.state == "escalated",
+                Shipment.outreach_status == "pending",
+                uncertain_write_exists,
+            )
+        )
 
-    shipments = (await session.execute(stmt.limit(limit))).scalars().all()
-    awbs = [s.awb for s in shipments]
+    total_matching = int(
+        (await session.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0
+    )
 
-    latest_conv_by_awb: dict[str, Conversation] = {}
+    offset = _decode_cursor(cursor)
+    page_rows = (
+        await session.execute(
+            stmt.order_by(desc(Shipment.updated_at), Shipment.awb.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+
+    conv_ids = [conv.id for _, conv in page_rows if conv is not None]
     last_msg_by_conv: dict[str, Message] = {}
-    if awbs:
-        convs = (
+    if conv_ids:
+        msgs = (
             await session.execute(
-                select(Conversation)
-                .where(Conversation.awb.in_(awbs))
-                .order_by(desc(Conversation.updated_at))
+                select(Message)
+                .where(Message.conversation_id.in_(conv_ids))
+                .order_by(desc(Message.created_at), desc(Message.id))
             )
         ).scalars().all()
-        for c in convs:
-            latest_conv_by_awb.setdefault(c.awb, c)
-
-        conv_ids = [c.id for c in latest_conv_by_awb.values()]
-        if conv_ids:
-            msgs = (
-                await session.execute(
-                    select(Message)
-                    .where(Message.conversation_id.in_(conv_ids))
-                    .order_by(desc(Message.created_at))
-                )
-            ).scalars().all()
-            for m in msgs:
-                last_msg_by_conv.setdefault(m.conversation_id, m)
+        for m in msgs:
+            last_msg_by_conv.setdefault(m.conversation_id, m)
 
     items: list[dict[str, Any]] = []
-    for s in shipments:
-        conv = latest_conv_by_awb.get(s.awb)
+    for s, conv in page_rows:
         conv_lang = conv.language if conv else (s.preferred_language or "en")
-        conv_escalated = bool(conv and conv.state == "escalated")
-        if language and conv_lang != language:
-            continue
-        if escalated is not None and conv_escalated != escalated:
-            continue
         last_msg = last_msg_by_conv.get(conv.id) if conv else None
         items.append(
             {
@@ -373,6 +588,7 @@ async def list_shipments(
                 "attempt_no": s.attempt_no,
                 "status": s.status,
                 "opted_out": s.opted_out,
+                "outreach_status": s.outreach_status,
                 "language": conv_lang,
                 "conversation_id": conv.id if conv else None,
                 "conversation_state": conv.state if conv else "uncontacted",
@@ -384,6 +600,10 @@ async def list_shipments(
                 "updated_at": _iso(conv.updated_at if conv else s.updated_at),
             }
         )
+
+    next_offset = offset + len(items)
+    has_more = next_offset < total_matching
+    next_cursor = _encode_cursor(next_offset) if has_more else None
 
     # Dynamic filter facets
     brands = sorted(
@@ -398,6 +618,10 @@ async def list_shipments(
     return {
         "items": items,
         "count": len(items),
+        "total_matching": total_matching,
+        "offset": offset,
+        "has_more": has_more,
+        "next_cursor": next_cursor,
         "facets": {
             "brands": brands,
             "reason_codes": reasons,
@@ -566,6 +790,7 @@ async def send_ops_message(
     conversation_id: str,
     body: OpsMessageRequest,
     session: AsyncSession = Depends(get_db_session),
+    crypto: CryptoBox = Depends(get_ops_crypto),
 ) -> dict[str, Any]:
     conv = await session.get(Conversation, conversation_id)
     if conv is None:
@@ -584,11 +809,36 @@ async def send_ops_message(
             detail="Customer has permanently opted out (STOP). Outbound messaging is blocked.",
         )
 
+    if violates_anti_promise(body.text):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Message blocked by brand policy: affirmative promises of refunds, "
+                "discounts, coupons, or free delivery are not allowed. Use a polite refusal instead."
+            ),
+        )
+
+    known_phone = None
+    if shipment and shipment.customer_phone_enc:
+        try:
+            known_phone = crypto.decrypt(shipment.customer_phone_enc)
+        except ValueError:
+            known_phone = None
+
+    raw_text = body.text.strip()
+    masked_text = mask_pii(
+        raw_text,
+        customer_name=shipment.customer_name if shipment else None,
+        known_phone=known_phone,
+        known_address=shipment.address_json if shipment else None,
+        extracted_address=(conv.collected_json or {}).get("address"),
+        mask_address_hints=True,
+    )
     msg = Message(
         conversation_id=conv.id,
         sender="ops",
-        text=body.text.strip(),
-        masked_text=body.text.strip(),
+        text=raw_text,
+        masked_text=masked_text,
     )
     session.add(msg)
     conv.updated_at = utcnow()
@@ -618,8 +868,31 @@ async def resolve_conversation(
     conv = await session.get(Conversation, conversation_id)
     if conv is None:
         raise HTTPException(status_code=404, detail="Conversation not found.")
+
+    requested_outcome = body.outcome.strip()
+    if requested_outcome in _ACTION_REQUIRED_OUTCOMES:
+        required_action = _OUTCOME_TO_WRITE_ACTION[requested_outcome]
+        confirmed_pw = (
+            await session.execute(
+                select(PendingWrite.action_intent_id).where(
+                    PendingWrite.awb == conv.awb,
+                    PendingWrite.action == required_action,
+                    PendingWrite.status.in_(("succeeded", "reconciled")),
+                )
+            )
+        ).scalars().first()
+        if confirmed_pw is None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Cannot mark outcome '{requested_outcome}' without a confirmed TMS write "
+                    f"({required_action}). Use the structured Ops Action form to execute it, "
+                    "or close administratively with 'ops_resolved'."
+                ),
+            )
+
     conv.state = "resolved"
-    conv.outcome = body.outcome
+    conv.outcome = requested_outcome
     conv.resolved_at = utcnow()
     conv.updated_at = utcnow()
     session.add(
@@ -627,11 +900,119 @@ async def resolve_conversation(
             awb=conv.awb,
             event_type="ops_resolved",
             actor=body.actor,
-            metadata_json={"conversation_id": conv.id, "outcome": body.outcome},
+            metadata_json={"conversation_id": conv.id, "outcome": requested_outcome},
         )
     )
     await session.commit()
     return {"conversation_id": conv.id, "state": conv.state, "outcome": conv.outcome}
+
+
+@router.post("/conversations/{conversation_id}/actions")
+async def execute_ops_action(
+    conversation_id: str,
+    body: OpsActionRequest,
+    session: AsyncSession = Depends(get_db_session),
+    tms_client: TMSClient = Depends(get_ops_tms_client),
+    crypto: CryptoBox = Depends(get_ops_crypto),
+) -> dict[str, Any]:
+    """Execute a structured, validated TMS action from ops (requires takeover & confirm)."""
+    conv = await session.get(Conversation, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    shipment = await session.get(Shipment, conv.awb)
+    if shipment is None:
+        raise HTTPException(status_code=404, detail="Shipment not found.")
+    if not conv.human_takeover:
+        raise HTTPException(
+            status_code=409,
+            detail="Enable human takeover before executing a manual ops TMS action.",
+        )
+    if not body.confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit confirmation (confirmed=true) is required before executing a TMS write.",
+        )
+
+    action = body.action.strip()
+    if action not in ("reattempt", "address", "payment_mode", "rto"):
+        raise HTTPException(status_code=422, detail=f"Unsupported ops action: {action}")
+
+    brand_cfg = await get_brand_config(session, shipment.brand)
+    if not brand_cfg.allows_action(action):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Action '{action}' is disabled by brand policy for {shipment.brand}.",
+        )
+
+    payload: dict[str, Any]
+    if action == "reattempt":
+        date_res = resolve_reattempt_date(explicit_date=body.date)
+        if not date_res.ok:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid re-attempt date ({date_res.reason}); allowed IST today..+3 excluding Sundays.",
+            )
+        slot = (body.slot or "").strip().lower()
+        if slot not in VALID_SLOTS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid slot '{body.slot}'; expected one of {VALID_SLOTS}.",
+            )
+        payload = {
+            "date": date_res.iso_date,
+            "slot": slot,
+            "note": (body.note or "ops confirmed action").strip()[:200],
+        }
+    elif action == "address":
+        line1 = (body.line1 or "").strip()
+        landmark = (body.landmark or "").strip()
+        city = (body.city or (shipment.address_json or {}).get("city") or "").strip()
+        pincode = (body.pincode or "").strip()
+        if not line1 or not landmark or not city or not is_valid_pincode_format(pincode):
+            raise HTTPException(
+                status_code=422,
+                detail="Address update requires line1, landmark, city, and a valid 6-digit pincode.",
+            )
+        payload = {"line1": line1, "landmark": landmark, "city": city, "pincode": pincode}
+    elif action == "payment_mode":
+        payload = {"mode": "prepaid"}
+    else:
+        payload = {"reason": (body.reason or "ops_confirmed_rto").strip()[:200]}
+
+    settings = get_settings()
+    api_key = ""
+    if conv.tms_api_key_enc:
+        try:
+            api_key = crypto.decrypt(conv.tms_api_key_enc) or ""
+        except ValueError:
+            api_key = ""
+    if not api_key:
+        api_key = settings.tms_api_key
+    if not api_key:
+        raise HTTPException(status_code=400, detail="No TMS API key available for this shipment.")
+
+    result = await execute_confirmed_action(
+        session,
+        tms_client,
+        awb=shipment.awb,
+        ndr_id=shipment.ndr_id,
+        action=action,
+        payload=payload,
+        api_key=api_key,
+        conversation_id=conv.id,
+        actor=body.actor,
+    )
+    assert result is not None
+    return {
+        "action_intent_id": result.action_intent_id,
+        "idempotency_key": result.idempotency_key,
+        "action": result.action,
+        "outcome": result.outcome,
+        "reconciled": result.reconciled,
+        "confirmed": result.confirmed,
+        "attempts": result.attempts,
+        "error": result.error,
+    }
 
 
 @router.post("/writes/{action_intent_id}/retry")

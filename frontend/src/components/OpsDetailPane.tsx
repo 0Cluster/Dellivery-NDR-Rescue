@@ -364,11 +364,9 @@ export default function OpsDetailPane({
                     onBlur={() => onInputFocusChange(false)}
                     className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 outline-none"
                   >
-                    <option value="ops_resolved">Ops Resolved</option>
-                    <option value="reattempt">Re-attempt</option>
-                    <option value="address_update">Address Update</option>
-                    <option value="prepaid">Prepaid</option>
-                    <option value="rto">RTO</option>
+                    <option value="ops_resolved">Ops Resolved (Admin)</option>
+                    <option value="close_politely">Closed Politely</option>
+                    <option value="no_reply">No Reply</option>
                   </select>
                   <button
                     type="button"

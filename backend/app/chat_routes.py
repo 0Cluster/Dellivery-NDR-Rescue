@@ -11,9 +11,9 @@ from app.config import get_settings
 from app.db import get_db_session
 from app.llm_client import GeminiClient, LLMClientProtocol
 from app.models import Conversation, Message, Shipment
-from app.orchestrator import handle_customer_message, start_conversation
+from app.orchestrator import get_or_create_conversation, handle_customer_message
 from app.security import CryptoBox
-from app.tms_client import TMSClient
+from app.tms_client import TMSClient, get_shared_tms_client
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
@@ -23,7 +23,7 @@ class ChatMessageRequest(BaseModel):
 
 
 def get_chat_tms_client() -> TMSClient:
-    return TMSClient()
+    return get_shared_tms_client()
 
 
 def get_chat_llm_client() -> LLMClientProtocol:
@@ -45,24 +45,14 @@ async def _load_or_start_conversation(
     if shipment is None:
         raise HTTPException(status_code=404, detail="Shipment not found.")
 
-    conv = (
-        await session.execute(
-            select(Conversation)
-            .where(Conversation.awb == awb)
-            .order_by(desc(Conversation.updated_at))
-        )
-    ).scalars().first()
-    if conv is None:
-        settings = get_settings()
-        turn = await start_conversation(
-            session,
-            shipment,
-            channel="web_chat",
-            tms_api_key=settings.tms_api_key or None,
-            crypto=crypto,
-        )
-        conv = await session.get(Conversation, turn.conversation_id)
-        assert conv is not None
+    settings = get_settings()
+    conv, _ = await get_or_create_conversation(
+        session,
+        shipment,
+        channel="web_chat",
+        tms_api_key=settings.tms_api_key or None,
+        crypto=crypto,
+    )
     return shipment, conv
 
 

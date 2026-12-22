@@ -114,23 +114,43 @@ _SUNDAY_RE = re.compile(r"\bsunday\b|\bravivaar\b|\bravivar\b|रविवार
 _IN_N_DAYS_RE = re.compile(r"\b(?:in|after)\s+(\d{1,2})\s+days?\b", re.IGNORECASE)
 
 
+_NEGATED_DAY_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:not|no)\s+(?:today|tomorrow|day\s+after\s+tomorrow|kal|parso|aaj)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:today|tomorrow|day\s+after\s+tomorrow|kal|parso|aaj)\s+(?:nahi|nahin|not|mat)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:आज|कल|परसों)\s*नहीं", re.IGNORECASE),
+)
+
+
 def extract_local_day_and_slot(text: str, *, now: datetime | None = None) -> tuple[int | None, str | None, str | None, bool]:
     """Locally detect (day_offset, explicit_date, slot, mentions_sunday) across EN/Hinglish/HI/TA."""
+    raw = text or ""
+    # Remove explicitly negated day phrases (e.g. "Kal nahi, parso shaam ko") so
+    # the corrected target day wins reliably.
+    cleaned = raw
+    for neg_pat in _NEGATED_DAY_PATTERNS:
+        cleaned = neg_pat.sub(" ", cleaned)
+
     day_offset: int | None = None
     explicit_date: str | None = None
     slot: str | None = None
-    mentions_sunday = bool(_SUNDAY_RE.search(text or ""))
+    mentions_sunday = bool(_SUNDAY_RE.search(cleaned))
 
-    m_iso = _ISO_DATE_RE.search(text or "")
+    m_iso = _ISO_DATE_RE.search(cleaned)
     if m_iso:
         explicit_date = m_iso.group(1)
     else:
         for pat, offset in _DAY_PATTERNS:
-            if pat.search(text or ""):
+            if pat.search(cleaned):
                 day_offset = offset
                 break
         if day_offset is None:
-            m_n = _IN_N_DAYS_RE.search(text or "")
+            m_n = _IN_N_DAYS_RE.search(cleaned)
             if m_n:
                 day_offset = int(m_n.group(1))
         if day_offset is None and mentions_sunday:
@@ -139,7 +159,7 @@ def extract_local_day_and_slot(text: str, *, now: datetime | None = None) -> tup
             day_offset = days_until_sunday
 
     for pat, slot_name in _SLOT_PATTERNS:
-        if pat.search(text or ""):
+        if pat.search(raw):
             slot = slot_name
             break
 

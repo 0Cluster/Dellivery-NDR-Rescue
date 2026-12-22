@@ -139,7 +139,9 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │   │   ├── env.py                   # Async SQLAlchemy migration runner [A1]
 │   │   ├── script.py.mako
 │   │   └── versions/
-│   │       └── 0001_initial_schema.py  # All core tables & indexes [A1]
+│   │       ├── 0001_initial_schema.py  # All core tables & indexes [A1]
+│   │       ├── 0002_voice_fallback.py  # Track C Bonus 3 voice fallback fields [C3]
+│   │       └── 0003_remediation_fields.py # Phase 4 outreach/reply timestamps & indexes [R2]
 │   └── app/
 │       ├── __init__.py
 │       ├── config.py                # Pydantic settings & URL normalization [A1/A2]
@@ -500,3 +502,61 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 2. **LLM provider & model:** Gemini 2.5 Flash (Google AI API).
 3. **Deployment target:** Railway (backend + PostgreSQL) + Vercel (frontend).
 4. **Voice provider (Track C Bonus 3):** Deferred — focus on Track A, Track B, Bonus 1 & Bonus 2 first.
+
+---
+
+## 10. Remediation Checklist (`plan_v2.md` — 2026-12-22)
+
+Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
+
+### Phase 0 — Baseline & Windows Timezone
+- [x] Reproducible baseline recorded (103 pytest passed, frontend typecheck/build passed, 300/300 offline gold, 33/33 adversarial, 11/11 `must_reject_pincode`).
+- [x] Declared `tzdata>=2024.1` in `backend/pyproject.toml`, `backend/requirements.txt`, and updated `backend/uv.lock` (`uv lock --offline` -> `tzdata v2026.2`).
+- [x] Added reusable `fixed_ist_clock`, `RecordingNoneLLM`, and `StatefulFakeTMS` fixtures in `tests/conftest.py`.
+- [ ] Clean Python 3.12 local verification (local host has Python 3.14.8; CI workflow tests Python 3.12 + Windows TZ import).
+
+### Phase 1 — Safety Precedence (P0, M6)
+- [x] Explicit `STOP` runs before `closed_politely`, `human_takeover`, `detect_abuse`, confirmation, and LLM (`handle_customer_message`).
+- [x] `"Stop messaging me, idiots"` -> `opt_out` (not `close_politely`); `"stop wasting my time"` stays abuse only.
+- [x] Missing phone on `STOP` suppresses shipment only and flags `customer_level_coverage: "incomplete_missing_phone"` (no synthetic shared identity).
+- [x] Single opt-out acknowledgment guard (`opt_out_ack_sent`) + takeover guard respected; repeated `STOP` creates zero duplicate writes/acks.
+- [x] Shared `PHONE_CANDIDATE_RE` in `safety.py` reused by `extractors.py` (covers `+91`, `(+91)`, `91`, `0`, spaces, hyphens, 5+5/3+3+4/4+3+3 without collapsing `20261223`).
+- [x] `sanitize_llm_context()` allowlist + recursive PII scrub in `llm_client.py`; Gemini API key moved from `?key=` query param to `x-goog-api-key` header.
+- [x] Manual ops messages (`ops_routes.py`) enforce `violates_anti_promise` (422) and mask `masked_text`.
+
+### Phase 2 — Conversation State & Confirmation (P0, M3/M4)
+- [x] Unified partial `pending_reattempt = {"date", "slot"}` draft in `collected_json` with legacy `pending_date` migration and localized `ask_date` / `ask_slot` prompts in all 4 languages.
+- [x] Negated day handling (`"Kal nahi, parso shaam ko"` -> day+2) in `date_utils.py`.
+- [x] Strict `evaluate_confirmation(text, pending_action)` blocks conflicting yes (`"Yes, cancel it"`) and slot corrections (`"Haan, lekin shaam ko"` -> read-back, fresh confirm required), including against erroneous LLM `confirm`.
+- [x] Revalidates re-attempt date at confirmation time (handles IST midnight rollover); invalid corrections clear stale proposals.
+- [x] Terminal/unresolved guards (`executing`, pending/escalated write, `resolved` replay protection, confirmed `rto` no auto-reopen).
+- [x] Numeric-only inputs (`"560038"`) preserve `hi`/`ta`/`hinglish` language in `detect_language`.
+
+### Phase 3 — TMS Reliability & Recoverable Writes (P0/P1, M2/M4)
+- [x] Shared lifespan-owned `TMSClient` / `PerKeyRateLimiter` wired into eval, chat, ops, polling, and recovery (dependency overrides preserved).
+- [x] Full valid `Retry-After` cooldowns (default cap raised to `60s`) shared across concurrent callers for that key only.
+- [x] Timeout/5xx followed by `409`/4xx preserves write ambiguity and forces mandatory `GET /v1/shipments/{awb}`.
+- [x] `get_ndr_by_awb` never returns an unrelated feed item on AWB mismatch; `list_all_ndrs` validates structure & stops duplicate `next_page` loops.
+- [x] Strict `_matches_intended_action`: exact `idempotency_key` preferred; address requires `line1`, `landmark`, `city`, and `pincode`; reattempt requires both `date` and `slot`.
+- [x] Centralized finalization (`_sync_shipment_after_confirmed_write`) updates both `Shipment` and linked `Conversation` (incl. ops retry) + added `recover_stale_pending_writes`.
+- [x] Eval route rejects cross-tenant AWB collision with HTTP `409`.
+
+### Phase 4 — Proactive Outreach & Timer Semantics (P0/P1, M3/M4/M5)
+- [x] Forward migration `0003_remediation_fields.py`: `shipments.outreach_status`, `shipments.first_opener_at`, `conversations.last_customer_message_at`, and lookup indexes.
+- [x] `AWBCollisionError` surfaced on conflicting `ndr_id` for existing `awb` (HTTP `409` on `/webhooks/tms`).
+- [x] Shared race-safe `get_or_create_conversation` used by `send_pending_openers`, `chat_routes`, and `eval_routes`.
+- [x] Separate bounded background loops (`_poll_loop`, `_outreach_and_timers_loop`, `_recovery_and_voice_loop`) with safe `RUNTIME_STATUS` heartbeats.
+- [x] Reminder uses `last_customer_message_at` (never `updated_at`) with atomic conditional claim; escalation checks no customer reply occurred after `reminder_sent_at` (R19).
+
+### Phase 5 — Ops Queue, Structured Actions & Honest Metrics (P1, M5/G1)
+- [x] SQL-level filtering (incl. `language`, `escalated`, `needs_attention`) BEFORE pagination; cursor pagination (`cursor`, `next_cursor`, `has_more`, `total_matching`) with deterministic tie-breaker `(updated_at DESC, awb ASC)` verified past row 200 (R24).
+- [x] `POST /api/ops/conversations/{id}/resolve` rejects unverified TMS action outcomes without a confirmed `PendingWrite` (R25); UI Resolve dropdown restricted to administrative closures.
+- [x] Added `POST /api/ops/conversations/{id}/actions` for takeover-gated, validated, confirmed ops TMS writes and `GET /api/ops/diagnostics`.
+- [x] Metrics count distinct NDRs: `contacted` requires real outbound message, `reached` tracks inbound replies, `verified_rescues` requires `succeeded`/`reconciled` write excluding superseding RTO, `outreach_sla_pct` measured against `attempted_at`, `final_delivery_metrics.available=false`.
+- [x] Ops UI (`OpsPage.tsx`) wired with cursor pagination, range counter, **Needs Attention** filter, reset cursor on filter change, and stale-response sequence guard.
+
+### Phase 6 — Eval Harness, CI & Docs
+- [x] Added explicit eval mode label and nonzero exit gates on safety violations / `must_reject_pincode` regressions in `eval/run_eval.py`.
+- [x] Added `.github/workflows/ci.yml` (Python 3.12 pytest, offline adversarial gate, disposable Postgres Alembic smoke test, Windows TZ check, frontend typecheck/build).
+- [x] Updated `.gitignore` (`*.tsbuildinfo`) and replaced placeholder `tests/README.md`. *(Run `git rm --cached frontend/tsconfig.tsbuildinfo` outside read-only `.git` sandbox.)*
+- [ ] Live sandbox re-verification, disposable PostgreSQL migration rehearsal, and production deploy (awaiting credentials/authorization).

@@ -63,6 +63,10 @@ class Shipment(Base):
 
     status: Mapped[str] = mapped_column(String(64), default="open", nullable=False, index=True)
     opted_out: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    outreach_status: Mapped[str] = mapped_column(
+        String(32), default="pending", nullable=False, index=True
+    )  # pending | sent | suppressed | skipped_eval
+    first_opener_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     tms_tenant_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     last_reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -89,6 +93,9 @@ class Conversation(Base):
     collected_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
     reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_customer_message_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
     human_takeover: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     outcome: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
@@ -224,3 +231,5 @@ Index("ix_voice_calls_awb_status", VoiceCall.awb, VoiceCall.status)
 
 Index("ix_pending_writes_awb_status", PendingWrite.awb, PendingWrite.status)
 Index("ix_timeline_awb_created", TimelineEvent.awb, TimelineEvent.created_at)
+Index("ix_conversations_awb_updated", Conversation.awb, Conversation.updated_at)
+Index("ix_messages_conv_created", Message.conversation_id, Message.created_at)

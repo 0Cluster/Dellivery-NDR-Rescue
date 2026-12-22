@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     tms_request_timeout_seconds: float = Field(default=8.0, gt=0.5)
     tms_retry_base_seconds: float = Field(default=0.3, ge=0.0)
     tms_retry_max_seconds: float = Field(default=3.0, ge=0.0)
-    tms_max_retry_after_seconds: float = Field(default=10.0, ge=0.0)
+    tms_max_retry_after_seconds: float = Field(default=60.0, ge=0.0)
 
     # LLM (Gemini 2.5 Flash — wired in Phase A2)
     llm_provider: str = "gemini"
