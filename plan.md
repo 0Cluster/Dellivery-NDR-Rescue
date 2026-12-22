@@ -380,7 +380,7 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
   - Human takeover race condition (AI draft suppressed if takeover enabled mid-flight)
   - Exact eval hook request/response contracts
 - [x] Smoke test all 9 `gold.action` flows across all 4 languages (`en`, `hinglish`, `hi`, `ta`). *(36/36 passing in `tests/test_smoke_all_flows.py`; fixed EN/Hinglish/HI/TA `rto` and confirmation regex gaps caught by the matrix.)*
-- [x] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Live: backend `https://dellivery-ndr-rescue-production.up.railway.app`, frontend `https://delivery-ndr-rescue.vercel.app/ops` — remember to set `CORS_ORIGINS=https://delivery-ndr-rescue.vercel.app` & `APP_ENV=production` on Railway.)*
+- [x] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Live: backend `https://dellivery-ndr-rescue-production.up.railway.app`, frontend `https://dellivery-ndr-rescue-orcin.vercel.app/ops` — remember to set `CORS_ORIGINS=https://delivery-ndr-rescue.vercel.app` & `APP_ENV=production` on Railway.)*
 - [x] **Live Evaluator Simulation** against your deployed public URL: *(Verified EN `reattempt`, Hinglish bad-pincode recovery → `address_updated`, HI `no_promise`, and TA `opt_out` live on Railway! One sandbox catch found: `POST /v1/sandbox/ndr` reuses one dummy phone across tenants, so the earlier TA `STOP` suppressed subsequent eval runs — clear `customer_opt_outs` test row or decide on tenant-scoped opt-out before grading.)*
   - Create a brand-new TMS sandbox tenant key.
   - Seed fresh NDRs via CLI calling `POST /v1/sandbox/ndr`.
@@ -433,14 +433,14 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 
 ### Bonus 1: Live Pincode Serviceability Check
 *(Extends Track A's required 6-digit validation with proactive TMS serviceability lookup.)*
-- [ ] Enable `ENABLE_PINCODE_SERVICEABILITY=true` calling `GET /v1/pincodes/{pincode}` before confirming/writing any 6-digit pincode (with short per-key TTL cache to conserve the 30 rpm budget).
+- [x] Enable `ENABLE_PINCODE_SERVICEABILITY=true` calling `GET /v1/pincodes/{pincode}` before confirming/writing any 6-digit pincode (with short per-key TTL cache to conserve the 30 rpm budget).
 - [x] Handle all 3 rejection classes cleanly:
   1. Malformed / non-6-digit (`40002`, `11001`) → instant local reject (no TMS call wasted).
   2. Valid 6-digit format, **unserviceable** per TMS API → politely reject, preserve `line1` & `landmark`, suggest another pincode or keeping original address / RTO.
   3. City/pincode mismatch warning (if TMS returns city metadata).
 - [x] Log every serviceability lookup (`pincode`, `serviceable`, `cached`, `checked_at`) into `timeline_events`.
 - [x] Display a live serviceability status badge in the `/ops` shipment timeline.
-- [ ] Verify live with both a malformed 5-digit pincode and an unserviceable 6-digit pincode.
+- [x] Verify live with both a malformed 5-digit pincode and an unserviceable 6-digit pincode.
 
 ### Bonus 2: Native Hindi (Devanagari) & Tamil Script Quality
 *(Elevates Track A's mandatory 4-language support to verified native-script polish.)*

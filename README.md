@@ -8,8 +8,8 @@ Built for **India AI Open Round 2 — FDE Build**. See [docs/discovery.md](docs/
 
 ## Live URLs
 
-- **Ops Console (`/ops`):** `https://delivery-ndr-rescue.vercel.app/ops`
-- **Customer Web Chat (`/chat/:awb`):** `https://delivery-ndr-rescue.vercel.app/chat/<AWB>`
+- **Ops Console (`/ops`):** `https://dellivery-ndr-rescue-orcin.vercel.app/ops`
+- **Customer Web Chat (`/chat/:awb`):** `https://dellivery-ndr-rescue-orcin.vercel.app/chat/<AWB>`
 - **Backend API (`/health`):** `https://dellivery-ndr-rescue-production.up.railway.app/health`
 
 ---
@@ -171,6 +171,7 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
   > Agent: Kripya naya address confirm karein: Flat 302, Shanti Apartments, Sector 21, landmark SBI ATM, pincode 560038. Confirm karne ke liye 'Haan sahi hai' likhein.
   > Customer: Haan sahi hai
   > Agent: Ho gaya! Aapka naya address delivery ke liye update ho gaya hai. *(TMS `POST /v1/shipments/{awb}/address` succeeded with `line1`/`landmark` intact)*
+- **Live verification (deployed URL, `2026-12-22`):** `/health` → `features.pincode_serviceability=true`; malformed `40002` rejected locally with **zero** pincode lookups; `999999` logged `pincode_serviceability_checked` (`valid=true`, `serviceable=false`, `cached=false`) and was rejected proactively; recovery with `560038` confirmed and wrote `POST /v1/shipments/{awb}/address` with `line1`/`landmark` preserved (verified via TMS `GET /v1/shipments/{awb}`); a repeat lookup within TTL returned `cached=true`. The rebuilt `/ops` bundle renders the serviceability badge and `Pincode Serviceability Checked` / `Pincode / City Mismatch` event labels.
 - **Live verification steps:**
   1. `curl https://dellivery-ndr-rescue-production.up.railway.app/health` → `features.pincode_serviceability` is `true`.
   2. Run `python scripts/simulate_eval.py --base-url <deployed>` or create a conversation with a malformed 5-digit pincode (`40002`) and an unserviceable 6-digit pincode (`999999`), then confirm recovery with `560038` and check `/api/ops/shipments/{awb}` timeline for `validation_failed_pincode` / `pincode_serviceability_checked` (`cached=false`, `checked_at` present, then `cached=true` on a repeat lookup within TTL) and the final shipped pincode via TMS `GET /v1/shipments/{awb}`.
