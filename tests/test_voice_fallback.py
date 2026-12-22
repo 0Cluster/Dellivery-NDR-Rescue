@@ -650,8 +650,14 @@ async def test_voice_stop_calling_writes_permanent_opt_out_and_blocks_calls(
 
 
 async def test_voice_api_webhook_and_metrics_separate_actual_voice_cost(
-    db_session: AsyncSession, crypto_box: CryptoBox, voice_enabled
+    db_session: AsyncSession,
+    crypto_box: CryptoBox,
+    voice_enabled,
+    monkeypatch: pytest.MonkeyPatch,
 ):
+    import app.voice_service as voice_service
+
+    monkeypatch.setattr(voice_service, "utcnow", lambda: IN_HOURS)
     settings = get_settings()
     provider = RecordingVoiceProvider()
     shipment = _make_shipment("V_API", "NDR_V_API", crypto_box, phone="9000000601")
