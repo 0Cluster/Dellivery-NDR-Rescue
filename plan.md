@@ -513,7 +513,7 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 - [x] Reproducible baseline recorded (103 pytest passed, frontend typecheck/build passed, 300/300 offline gold, 33/33 adversarial, 11/11 `must_reject_pincode`).
 - [x] Declared `tzdata>=2024.1` in `backend/pyproject.toml`, `backend/requirements.txt`, and updated `backend/uv.lock` (`uv lock --offline` -> `tzdata v2026.2`).
 - [x] Added reusable `fixed_ist_clock`, `RecordingNoneLLM`, and `StatefulFakeTMS` fixtures in `tests/conftest.py`.
-- [ ] Clean Python 3.12 local verification (local host has Python 3.14.8; CI workflow tests Python 3.12 + Windows TZ import).
+- [x] Clean Python 3.12 verification via CI (pytest, adversarial gate, disposable Postgres Alembic 0001→0003, Windows TZ import all green in run `51094059574`).
 
 ### Phase 1 — Safety Precedence (P0, M6)
 - [x] Explicit `STOP` runs before `closed_politely`, `human_takeover`, `detect_abuse`, confirmation, and LLM (`handle_customer_message`).
@@ -559,4 +559,5 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 - [x] Added explicit eval mode label and nonzero exit gates on safety violations / `must_reject_pincode` regressions in `eval/run_eval.py`.
 - [x] Added `.github/workflows/ci.yml` (Python 3.12 pytest, offline adversarial gate, disposable Postgres Alembic smoke test, Windows TZ check, frontend typecheck/build).
 - [x] Updated `.gitignore` (`*.tsbuildinfo`) and replaced placeholder `tests/README.md`. *(Run `git rm --cached frontend/tsconfig.tsbuildinfo` outside read-only `.git` sandbox.)*
-- [ ] Live sandbox re-verification, disposable PostgreSQL migration rehearsal, and production deploy (awaiting credentials/authorization).
+- [x] Disposable PostgreSQL migration rehearsal (`0001→0003`) verified in CI run `51094059574`.
+- [ ] Live sandbox re-verification and production deploy (awaiting credentials/authorization).
