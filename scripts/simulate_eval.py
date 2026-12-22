@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import time
 import uuid
 
 import httpx
@@ -24,10 +25,48 @@ def _fingerprint(secret: str) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:8]
 
 
+def _tms_request(
+    tms: httpx.Client,
+    method: str,
+    path: str,
+    *,
+    key: str | None = None,
+    attempts: int = 5,
+    **kwargs,
+) -> httpx.Response:
+    """Retry sandbox TMS transient 5xx/429 responses during live verification."""
+    headers = dict(kwargs.pop("headers", {}) or {})
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    last: httpx.Response | None = None
+    for attempt in range(attempts):
+        try:
+            r = tms.request(method, path, headers=headers, **kwargs)
+        except httpx.TransportError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        if r.status_code == 429:
+            retry_after = float(r.headers.get("Retry-After", "1") or 1)
+            time.sleep(min(retry_after, 5.0))
+            last = r
+            continue
+        if r.status_code >= 500:
+            last = r
+            time.sleep(0.3 * (attempt + 1))
+            continue
+        return r
+    assert last is not None
+    return last
+
+
 def _seed_ndr(tms: httpx.Client, key: str, reason: str, lang: str, name: str) -> str:
-    r = tms.post(
+    r = _tms_request(
+        tms,
+        "POST",
         "/v1/sandbox/ndr",
-        headers={"Authorization": f"Bearer {key}"},
+        key=key,
         json={"reason_code": reason, "language": lang, "customer_name": name},
     )
     r.raise_for_status()
@@ -35,7 +74,7 @@ def _seed_ndr(tms: httpx.Client, key: str, reason: str, lang: str, name: str) ->
 
 
 def _get_shipment(tms: httpx.Client, key: str, awb: str) -> dict:
-    r = tms.get(f"/v1/shipments/{awb}", headers={"Authorization": f"Bearer {key}"})
+    r = _tms_request(tms, "GET", f"/v1/shipments/{awb}", key=key)
     r.raise_for_status()
     return r.json()
 
@@ -71,7 +110,12 @@ def main() -> int:
         health.raise_for_status()
         print(f"[health] {health.json()}")
 
-        tenant = tms.post("/v1/sandbox/tenants", json={"name": tenant_name})
+        tenant = _tms_request(
+            tms,
+            "POST",
+            "/v1/sandbox/tenants",
+            json={"name": tenant_name},
+        )
         tenant.raise_for_status()
         tms_key = tenant.json().get("api_key") or tenant.json().get("key")
         if not tms_key:
@@ -120,6 +164,11 @@ def main() -> int:
         print(f"[5/5 TA opt_out] awb={awb5} reply={r_oo[0]['text'][:70]}... tms_status={s5.get('status')}")
 
     print("Simulation complete.")
+    print(
+        "Note: step 5 (TA STOP) permanently opts out the sandbox's shared synthetic "
+        "phone; clear the resulting customer_opt_outs row before running another "
+        "tenant/grading pass."
+    )
     return 0
 
 
