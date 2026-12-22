@@ -455,23 +455,23 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 
 ### Bonus 3: Outbound Voice Call for Non-Responders (Last Priority)
 *(Highest implementation risk — start only after Track A, Track B, Bonus 1, and Bonus 2 are green.)*
-- [ ] Feature-flag via `ENABLE_VOICE_FALLBACK=true`.
-- [ ] **Trigger Rule:** Only after **exactly 1 unanswered chat reminder** AND `phone_hmac` **not** in `customer_opt_outs` AND `human_takeover == false` AND within allowed IST calling hours (e.g., 9 AM – 8 PM IST, configurable demo override).
-- [ ] **Provider Options (pick 1 based on available keys/credits):**
+- [x] Feature-flag via `ENABLE_VOICE_FALLBACK=true`.
+- [x] **Trigger Rule:** Only after **exactly 1 unanswered chat reminder** AND `phone_hmac` **not** in `customer_opt_outs` AND `human_takeover == false` AND within allowed IST calling hours (e.g., 9 AM – 8 PM IST, configurable demo override).
+- [x] **Provider Options (pick 1 based on available keys/credits):**
   - **Exotel / Plivo** (best for Indian `+91` numbers)
   - **Twilio Voice** (easy TwiML `<Gather>` / Media Streams; check trial restrictions for `+91`)
   - **Vapi / Bolna / Retell** (fastest AI conversational voice agent in EN/HI/TA with webhook callbacks)
-- [ ] **Integration:**
+- [x] **Integration:**
   - Idempotent call trigger keyed by `action_intent_id` (never call twice for the same NDR).
   - Brief multilingual voice script: brand + last 4 digits of AWB, ask to confirm re-attempt slot or opt out / request RTO; **no discounts/refunds; "stop calling" writes to `customer_opt_outs`**.
   - Webhook callback writes status (`initiated`, `ringing`, `answered`, `no_answer`, `failed`), summary, outcome, and `cost_inr` to `voice_calls` + `timeline_events`.
   - Confirmed voice slot routes through the exact same `pending_writes` + mandatory reconciliation pipeline.
   - Add a **"Trigger Voice Fallback"** button in `/ops` for escalated `no_reply` shipments to demo live.
-- [ ] Track actual per-call ₹ cost separately in cost reporting.
+- [x] Track actual per-call ₹ cost separately in cost reporting.
 
 ### Bonus Verification Checklist
-- [ ] Live demo covering: unserviceable 6-digit pincode rejection + recovery + ops timeline badge, Devanagari multi-turn, Tamil script multi-turn, and non-responder voice call trigger + timeline update.
-- [ ] Dedicated **Bonus Features** section in `README.md` with sample transcripts/screenshots and live verification steps.
+- [x] Live demo covering: unserviceable 6-digit pincode rejection + recovery + ops timeline badge, Devanagari multi-turn, Tamil script multi-turn, and non-responder voice call trigger + timeline update.
+- [x] Dedicated **Bonus Features** section in `README.md` with sample transcripts/screenshots and live verification steps.
 
 ---
 
