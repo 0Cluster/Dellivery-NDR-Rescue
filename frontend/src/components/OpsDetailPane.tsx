@@ -10,6 +10,8 @@ import {
   Headset,
   History,
   KeyRound,
+  PhoneCall,
+  PhoneOutgoing,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -32,6 +34,7 @@ interface OpsDetailPaneProps {
   onSendOpsMessage: (conversationId: string, text: string) => Promise<void>;
   onResolve: (conversationId: string, outcome: string) => Promise<void>;
   onRetryWrite: (actionIntentId: string) => Promise<void>;
+  onTriggerVoiceFallback: (awb: string) => Promise<void>;
   onInputFocusChange: (focused: boolean) => void;
   onScrollActivity: () => void;
 }
@@ -43,6 +46,7 @@ export default function OpsDetailPane({
   onSendOpsMessage,
   onResolve,
   onRetryWrite,
+  onTriggerVoiceFallback,
   onInputFocusChange,
   onScrollActivity,
 }: OpsDetailPaneProps) {
@@ -52,10 +56,11 @@ export default function OpsDetailPane({
   const [toggling, setToggling] = useState(false);
   const [resolving, setResolving] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [triggeringVoice, setTriggeringVoice] = useState(false);
   const [resolveOutcome, setResolveOutcome] = useState("ops_resolved");
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [rightTab, setRightTab] = useState<"timeline" | "writes">("timeline");
+  const [rightTab, setRightTab] = useState<"timeline" | "writes" | "voice">("timeline");
 
   const prevAwbRef = useRef<string | null>(null);
 
@@ -97,7 +102,7 @@ export default function OpsDetailPane({
     );
   }
 
-  const { shipment, conversation, messages, timeline, pending_writes } = detail;
+  const { shipment, conversation, messages, timeline, pending_writes, voice_calls } = detail;
   const optedOut = shipment.opted_out || conversation?.state === "opted_out";
   const takeover = Boolean(conversation?.human_takeover);
   const escalatedWriteCount = pending_writes.filter(
@@ -180,6 +185,29 @@ export default function OpsDetailPane({
     }
   };
 
+  const handleVoiceFallbackClick = async () => {
+    if (triggeringVoice) return;
+    setTriggeringVoice(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      await onTriggerVoiceFallback(shipment.awb);
+      setActionNotice("Voice fallback triggered (idempotent action_intent_id recorded).");
+      setRightTab("voice");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Voice fallback failed.");
+    } finally {
+      setTriggeringVoice(false);
+    }
+  };
+
+  const latestVoiceCall = voice_calls[0] ?? null;
+  const canTriggerVoice =
+    Boolean(conversation) &&
+    conversation?.state === "escalated" &&
+    conversation?.outcome === "no_reply" &&
+    !optedOut;
+
   const addr = shipment.address;
 
   return (
@@ -197,6 +225,20 @@ export default function OpsDetailPane({
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
                 <Ban className="h-3 w-3" />
                 Permanent STOP
+              </span>
+            )}
+            {latestVoiceCall && (
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  latestVoiceCall.status === "failed" || latestVoiceCall.status === "no_answer"
+                    ? "border-rose-200 bg-rose-50 text-rose-700"
+                    : latestVoiceCall.status === "answered"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                    : "border-violet-200 bg-violet-50 text-violet-700"
+                }`}
+              >
+                <PhoneCall className="h-3 w-3" />
+                Voice: {humanizeCode(latestVoiceCall.status)}
               </span>
             )}
           </div>
@@ -224,6 +266,23 @@ export default function OpsDetailPane({
             <ExternalLink className="h-3.5 w-3.5" />
             Customer Chat
           </a>
+
+          {canTriggerVoice && (
+            <button
+              type="button"
+              onClick={handleVoiceFallbackClick}
+              disabled={triggeringVoice}
+              title="Trigger one idempotent outbound voice fallback call (EN/Hinglish/HI/TA) for this escalated no_reply shipment"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-800 transition hover:bg-violet-100 disabled:opacity-60"
+            >
+              <PhoneOutgoing className="h-3.5 w-3.5" />
+              {triggeringVoice
+                ? "Triggering Voice…"
+                : latestVoiceCall
+                ? "Voice Fallback Sent (Idempotent)"
+                : "Trigger Voice Fallback"}
+            </button>
+          )}
 
           {conversation && (
             <button
@@ -476,6 +535,18 @@ export default function OpsDetailPane({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setRightTab("voice")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                rightTab === "voice"
+                  ? "bg-white text-slate-900 shadow-sm ring-1 ring-slate-200"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <PhoneCall className="h-3.5 w-3.5" />
+              Voice ({voice_calls.length})
+            </button>
             {latestPincodeEvent && (
               <span
                 title={`Pincode ${String(latestPincodeMeta.pincode ?? "")} • ${
@@ -606,11 +677,12 @@ export default function OpsDetailPane({
                   })}
                 </ol>
               )
-            ) : pending_writes.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-400">
-                No TMS writes recorded for this shipment.
-              </p>
-            ) : (
+            ) : rightTab === "writes" ? (
+              pending_writes.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-400">
+                  No TMS writes recorded for this shipment.
+                </p>
+              ) : (
               <div className="space-y-3">
                 {pending_writes.map((pw) => {
                   const canRetry =
@@ -670,6 +742,85 @@ export default function OpsDetailPane({
                     </div>
                   );
                 })}
+              </div>
+              )
+            ) : voice_calls.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-400">
+                No voice fallback calls recorded for this shipment.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {voice_calls.map((vc) => (
+                  <div
+                    key={vc.id}
+                    className="rounded-lg border border-violet-200 bg-violet-50/40 p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
+                        <PhoneCall className="h-3.5 w-3.5 text-violet-700" />
+                        {humanizeCode(vc.status)}
+                        {vc.outcome ? ` • ${humanizeCode(vc.outcome)}` : ""}
+                      </span>
+                      <span className="rounded-full border border-violet-200 bg-white px-2 py-0.5 text-[10px] font-semibold uppercase text-violet-700">
+                        {vc.provider}
+                      </span>
+                    </div>
+                    <div className="mt-2 space-y-1 font-mono text-[10px] text-slate-600 break-all">
+                      <div>
+                        <span className="text-slate-400">action_intent_id:</span>{" "}
+                        {vc.action_intent_id}
+                      </div>
+                      <div>
+                        <span className="text-slate-400">idempotency_key:</span>{" "}
+                        {vc.idempotency_key}
+                      </div>
+                      {vc.provider_call_id && (
+                        <div>
+                          <span className="text-slate-400">provider_call_id:</span>{" "}
+                          {vc.provider_call_id}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-x-3">
+                        <span>
+                          <span className="text-slate-400">language:</span>{" "}
+                          {vc.language}
+                        </span>
+                        <span>
+                          <span className="text-slate-400">duration:</span>{" "}
+                          {vc.duration_sec}s
+                        </span>
+                        <span>
+                          <span className="text-slate-400">cost:</span>{" "}
+                          {formatCurrencyINR(vc.cost_inr, 2)}
+                        </span>
+                      </div>
+                      {vc.outcome_write_intent_id && (
+                        <div>
+                          <span className="text-slate-400">outcome_write_intent_id:</span>{" "}
+                          {vc.outcome_write_intent_id}
+                        </div>
+                      )}
+                    </div>
+                    {vc.summary && (
+                      <div className="mt-2 rounded bg-white px-2 py-1.5 text-[11px] text-slate-700">
+                        <span className="font-semibold text-slate-500">Summary: </span>
+                        {vc.summary}
+                      </div>
+                    )}
+                    {vc.script_text && (
+                      <details className="mt-2 rounded bg-white px-2 py-1.5 text-[11px] text-slate-700">
+                        <summary className="cursor-pointer font-semibold text-slate-500">
+                          Voice script ({vc.language})
+                        </summary>
+                        <p className="mt-1 whitespace-pre-wrap">{vc.script_text}</p>
+                      </details>
+                    )}
+                    <div className="mt-2 text-[10px] text-slate-400">
+                      Triggered {formatDateTimeIST(vc.created_at)}
+                      {vc.updated_at ? ` • updated ${formatDateTimeIST(vc.updated_at)}` : ""}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

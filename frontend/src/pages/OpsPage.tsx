@@ -184,6 +184,11 @@ export default function OpsPage() {
     await refreshAll(selectedAwbRef.current);
   };
 
+  const handleTriggerVoiceFallback = async (awb: string) => {
+    await api.triggerVoiceFallback(awb);
+    await refreshAll(selectedAwbRef.current);
+  };
+
   const hasActiveFilters = Object.values(filters).some(Boolean);
 
   return (
@@ -479,6 +484,7 @@ export default function OpsPage() {
               onSendOpsMessage={handleSendOpsMessage}
               onResolve={handleResolve}
               onRetryWrite={handleRetryWrite}
+              onTriggerVoiceFallback={handleTriggerVoiceFallback}
               onInputFocusChange={setInputFocused}
               onScrollActivity={markScrollActivity}
             />

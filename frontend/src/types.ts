@@ -42,6 +42,9 @@ export interface OpsMetrics {
   median_time_to_resolve_minutes: number | null;
   actual_pilot_llm_cost_inr: number;
   actual_pilot_infra_cost_inr: number;
+  actual_pilot_voice_cost_inr: number;
+  actual_voice_calls_count: number;
+  actual_voice_cost_per_call_inr: number | null;
   actual_pilot_total_cost_inr: number;
   actual_llm_cost_per_rescued_inr: number | null;
   actual_cost_per_rescued_inr: number | null;
@@ -115,6 +118,32 @@ export interface PendingWriteItem {
   updated_at: string | null;
 }
 
+export interface VoiceCallItem {
+  id: string;
+  action_intent_id: string;
+  idempotency_key: string;
+  awb: string;
+  conversation_id: string | null;
+  provider: string;
+  provider_call_id: string | null;
+  status: string;
+  outcome: string | null;
+  language: string;
+  script_text: string | null;
+  summary: string | null;
+  duration_sec: number;
+  cost_inr: number;
+  outcome_write_intent_id: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface VoiceFallbackResponse {
+  voice_call: VoiceCallItem;
+  created: boolean;
+  idempotent: boolean;
+}
+
 export interface ShipmentDetailResponse {
   shipment: {
     awb: string;
@@ -156,6 +185,7 @@ export interface ShipmentDetailResponse {
   messages: OpsMessage[];
   timeline: TimelineEventItem[];
   pending_writes: PendingWriteItem[];
+  voice_calls: VoiceCallItem[];
   synced_at: string | null;
 }
 

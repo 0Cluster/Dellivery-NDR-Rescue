@@ -194,19 +194,32 @@ class UsageLog(Base):
 
 
 class VoiceCall(Base):
-    """Outbound voice fallback records (Track C — Bonus 3, deferred)."""
+    """Outbound voice fallback records (Track C — Bonus 3)."""
 
     __tablename__ = "voice_calls"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_uuid)
-    awb: Mapped[str] = mapped_column(ForeignKey("shipments.awb"), nullable=False, index=True)
+    action_intent_id: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    awb: Mapped[str] = mapped_column(ForeignKey("shipments.awb"), nullable=False, unique=True, index=True)
     conversation_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    provider_call_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), default="mock", nullable=False)
+    provider_call_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
     outcome: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    script_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_sec: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     cost_inr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    outcome_write_intent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+Index("ix_voice_calls_awb_status", VoiceCall.awb, VoiceCall.status)
 
 
 Index("ix_pending_writes_awb_status", PendingWrite.awb, PendingWrite.status)

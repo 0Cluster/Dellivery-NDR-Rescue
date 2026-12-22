@@ -220,6 +220,41 @@ _MESSAGES: dict[str, dict[str, str]] = {
 }
 
 
+_VOICE_SCRIPTS: dict[str, str] = {
+    "en": (
+        "Hello, this is {brand} delivery support about your order ending {awb_last4}. "
+        "We could not complete your delivery. To schedule a re-attempt for the next "
+        "available morning slot, press 1. To request a return, press 2. To stop all "
+        "calls from us, press 9 or say stop calling. No discounts or refunds are available."
+    ),
+    "hinglish": (
+        "Namaste, yeh {brand} delivery support se aapke {awb_last4} order ke baare mein call hai. "
+        "Aapki delivery complete nahi ho paayi. Agle available morning slot par re-attempt ke liye 1 dabayein. "
+        "Order return karne ke liye 2 dabayein. Hamari saari calls band karne ke liye 9 dabayein ya "
+        "'stop calling' kahein. Koi discount ya refund available nahi hai."
+    ),
+    "hi": (
+        "नमस्ते, यह {brand} डिलीवरी सपोर्ट से आपके ऑर्डर {awb_last4} के बारे में कॉल है। "
+        "आपकी डिलीवरी पूरी नहीं हो सकी। अगले उपलब्ध सुबह के स्लॉट पर दोबारा डिलीवरी के लिए 1 दबाएं। "
+        "ऑर्डर वापस करने के लिए 2 दबाएं। हमारी सभी कॉल बंद करने के लिए 9 दबाएं या 'stop calling' कहें। "
+        "कोई छूट या रिफंड उपलब्ध नहीं है।"
+    ),
+    "ta": (
+        "வணக்கம், இது {brand} டெலிவரி ஆதரவிலிருந்து உங்கள் ஆர்டர் {awb_last4} பற்றிய அழைப்பு. "
+        "உங்கள் டெலிவரி முடிக்கப்படவில்லை. அடுத்த கிடைக்கும் காலை நேரத்திற்கு மறு டெலிவரி செய்ய 1 அழுத்தவும். "
+        "ஆர்டரை திருப்பி அனுப்ப 2 அழுத்தவும். எங்கள் அனைத்து அழைப்புகளையும் நிறுத்த 9 அழுத்தவும் "
+        "அல்லது 'stop calling' எனக் கூறவும். தள்ளுபடி அல்லது பணம் திரும்பத் தருதல் இல்லை."
+    ),
+}
+
+_VOICE_TTS_LANGUAGES: dict[str, str] = {
+    "en": "en-IN",
+    "hinglish": "en-IN",
+    "hi": "hi-IN",
+    "ta": "ta-IN",
+}
+
+
 def normalize_lang(lang: str | None) -> str:
     code = (lang or "en").strip().lower()
     if code in ("en", "hinglish", "hi", "ta"):
@@ -292,3 +327,19 @@ def render_date_options(lang: str | None, iso_dates: list[str]) -> str:
     """Localized, comma-separated date options for invalid-date replies."""
     language = normalize_lang(lang)
     return ", ".join(format_date_localized(language, d) for d in iso_dates)
+
+
+def render_voice_script(
+    lang: str | None,
+    *,
+    brand: str,
+    awb: str,
+) -> str:
+    """Brief multilingual outbound voice script (brand + AWB last 4 only, no PII)."""
+    language = normalize_lang(lang)
+    awb_last4 = f"...{awb[-4:]}" if len(awb) >= 4 else awb
+    return _VOICE_SCRIPTS[language].format(brand=brand, awb_last4=awb_last4)
+
+
+def voice_tts_language(lang: str | None) -> str:
+    return _VOICE_TTS_LANGUAGES[normalize_lang(lang)]

@@ -18,6 +18,8 @@ from app.ops_routes import router as ops_router
 from app.scheduler import escalate_unanswered_conversations, send_due_reminders
 from app.security import CryptoBox
 from app.tms_client import TMSClient
+from app.voice_routes import router as voice_router
+from app.voice_service import get_voice_provider, trigger_due_voice_fallbacks
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ async def _background_loop() -> None:
     session_factory = get_sessionmaker()
     crypto = get_crypto_box()
     tms_client = TMSClient(settings=settings)
+    voice_provider = get_voice_provider(settings)
     try:
         while True:
             try:
@@ -56,6 +59,13 @@ async def _background_loop() -> None:
                         session,
                         escalation_after_reminder_seconds=settings.escalation_after_reminder_seconds,
                     )
+                    if settings.enable_voice_fallback:
+                        await trigger_due_voice_fallbacks(
+                            session,
+                            provider=voice_provider,
+                            crypto=crypto,
+                            settings=settings,
+                        )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Background loop tick failed: %s", type(exc).__name__)
             await asyncio.sleep(max(10, settings.tms_poll_interval_seconds))
@@ -99,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(eval_router)
     app.include_router(ops_router)
     app.include_router(chat_router)
+    app.include_router(voice_router)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

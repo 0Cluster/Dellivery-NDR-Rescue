@@ -62,6 +62,14 @@ class Settings(BaseSettings):
     enable_pincode_serviceability: bool = True
     pincode_cache_ttl_seconds: int = 600
     enable_voice_fallback: bool = False
+    voice_provider: str = "mock"  # mock | twilio
+    voice_allowed_start_hour_ist: int = Field(default=9, ge=0, le=23)
+    voice_allowed_end_hour_ist: int = Field(default=20, ge=1, le=24)
+    voice_calling_hours_override: bool = False
+    voice_twilio_account_sid: str = ""
+    voice_twilio_auth_token: str = ""
+    voice_twilio_from_number: str = ""
+    voice_public_base_url: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -9,6 +9,7 @@ import type {
   ShipmentDetailResponse,
   ShipmentFilters,
   ShipmentListResponse,
+  VoiceFallbackResponse,
 } from "./types";
 
 const RAW_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
@@ -39,6 +40,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const data = await res.json();
       if (data && typeof data.detail === "string") {
         detail = data.detail;
+      } else if (data && data.detail && typeof data.detail === "object") {
+        const nested = data.detail as { message?: string; code?: string };
+        detail = nested.message ?? nested.code ?? detail;
       }
     } catch {
       // ignore non-json error body
@@ -113,6 +117,13 @@ export const api = {
     return request(`/api/ops/writes/${encodeURIComponent(actionIntentId)}/retry`, {
       method: "POST",
     });
+  },
+
+  triggerVoiceFallback(awb: string): Promise<VoiceFallbackResponse> {
+    return request<VoiceFallbackResponse>(
+      `/api/ops/shipments/${encodeURIComponent(awb)}/voice-fallback`,
+      { method: "POST" },
+    );
   },
 
   listBrandConfigs(): Promise<BrandConfigListResponse> {

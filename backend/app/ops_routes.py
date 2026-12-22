@@ -28,10 +28,18 @@ from app.models import (
     Shipment,
     TimelineEvent,
     UsageLog,
+    VoiceCall,
     utcnow,
 )
 from app.security import CryptoBox
 from app.tms_client import TMSClient
+from app.voice_service import (
+    VoiceFallbackError,
+    VoiceProvider,
+    get_voice_provider,
+    serialize_voice_call,
+    trigger_voice_fallback,
+)
 from app.write_executor import retry_pending_write
 
 logger = logging.getLogger(__name__)
@@ -73,6 +81,10 @@ def get_ops_crypto() -> CryptoBox:
         settings.data_encryption_key or None,
         fallback_secret=settings.phone_hmac_pepper if settings.app_env == "development" else None,
     )
+
+
+def get_ops_voice_provider() -> VoiceProvider:
+    return get_voice_provider()
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -202,9 +214,19 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         (await session.execute(select(func.coalesce(func.sum(UsageLog.cost_inr), 0.0)))).scalar()
         or 0.0
     )
+    actual_voice_cost_inr = float(
+        (await session.execute(select(func.coalesce(func.sum(VoiceCall.cost_inr), 0.0)))).scalar()
+        or 0.0
+    )
+    voice_calls_count = int(
+        (await session.execute(select(func.count(VoiceCall.id)))).scalar() or 0
+    )
+    actual_voice_cost_per_call = (
+        round(actual_voice_cost_inr / voice_calls_count, 4) if voice_calls_count else None
+    )
     settings = get_settings()
     actual_infra_cost_inr = max(0.0, float(settings.pilot_monthly_infra_inr))
-    actual_total_cost_inr = actual_llm_cost_inr + actual_infra_cost_inr
+    actual_total_cost_inr = actual_llm_cost_inr + actual_infra_cost_inr + actual_voice_cost_inr
     actual_cost_per_rescued = (
         round(actual_total_cost_inr / rescued_count, 4) if rescued_count else None
     )
@@ -256,6 +278,9 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         # always separated from the hypothetical WhatsApp Business API projection.
         "actual_pilot_llm_cost_inr": round(actual_llm_cost_inr, 4),
         "actual_pilot_infra_cost_inr": round(actual_infra_cost_inr, 4),
+        "actual_pilot_voice_cost_inr": round(actual_voice_cost_inr, 4),
+        "actual_voice_calls_count": voice_calls_count,
+        "actual_voice_cost_per_call_inr": actual_voice_cost_per_call,
         "actual_pilot_total_cost_inr": round(actual_total_cost_inr, 4),
         "actual_llm_cost_per_rescued_inr": actual_llm_cost_per_rescued,
         "actual_cost_per_rescued_inr": actual_cost_per_rescued,
@@ -265,7 +290,8 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
         "rescue_cost_ceiling_inr": ceiling_inr,
         "projected_whatsapp_within_ceiling": projected_within_ceiling,
         "cost_scope_note": (
-            "Actual pilot = web-chat LLM usage_logs + configured monthly infra amortized "
+            "Actual pilot = web-chat LLM usage_logs + configured monthly infra + actual "
+            "voice fallback per-call voice_calls.cost_inr (shown separately), amortized "
             "across rescued shipments. Projected WhatsApp = hypothetical Business API "
             "session fee range added separately; never mixed into actual pilot spend."
         ),
@@ -431,6 +457,13 @@ async def get_shipment_detail(
             .order_by(desc(PendingWrite.created_at))
         )
     ).scalars().all()
+    voice_rows = (
+        await session.execute(
+            select(VoiceCall)
+            .where(VoiceCall.awb == awb)
+            .order_by(desc(VoiceCall.created_at))
+        )
+    ).scalars().all()
 
     return {
         "shipment": {
@@ -499,6 +532,7 @@ async def get_shipment_detail(
             }
             for pw in write_rows
         ],
+        "voice_calls": [serialize_voice_call(vc) for vc in voice_rows],
         "synced_at": _iso(utcnow()),
     }
 
@@ -632,4 +666,62 @@ async def manual_retry_write(
         "reconciled": result.reconciled,
         "attempts": result.attempts,
         "error": result.error,
+    }
+
+
+@router.post("/shipments/{awb}/voice-fallback")
+async def trigger_shipment_voice_fallback(
+    awb: str,
+    session: AsyncSession = Depends(get_db_session),
+    provider: VoiceProvider = Depends(get_ops_voice_provider),
+    crypto: CryptoBox = Depends(get_ops_crypto),
+) -> dict[str, Any]:
+    """Ops button hook: idempotently trigger the single voice fallback for an NDR."""
+    try:
+        outcome = await trigger_voice_fallback(
+            session,
+            awb=awb,
+            provider=provider,
+            crypto=crypto,
+            actor="ops_agent",
+            source="ops_manual",
+        )
+    except VoiceFallbackError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    return {
+        "voice_call": serialize_voice_call(outcome.call),
+        "created": outcome.created,
+        "idempotent": outcome.idempotent,
+    }
+
+
+@router.post("/conversations/{conversation_id}/voice-fallback")
+async def trigger_conversation_voice_fallback(
+    conversation_id: str,
+    session: AsyncSession = Depends(get_db_session),
+    provider: VoiceProvider = Depends(get_ops_voice_provider),
+    crypto: CryptoBox = Depends(get_ops_crypto),
+) -> dict[str, Any]:
+    """Conversation-scoped alias for the ops voice fallback trigger."""
+    try:
+        outcome = await trigger_voice_fallback(
+            session,
+            conversation_id=conversation_id,
+            provider=provider,
+            crypto=crypto,
+            actor="ops_agent",
+            source="ops_manual",
+        )
+    except VoiceFallbackError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    return {
+        "voice_call": serialize_voice_call(outcome.call),
+        "created": outcome.created,
+        "idempotent": outcome.idempotent,
     }

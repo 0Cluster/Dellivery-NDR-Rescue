@@ -76,7 +76,7 @@ export default function OpsKpiBar({ metrics }: { metrics: OpsMetrics | null }) {
           ? formatCurrencyINR(m.actual_pilot_total_cost_inr, 3)
           : "—",
       sub: m
-        ? `per rescued • LLM ${formatCurrencyINR(m.actual_pilot_llm_cost_inr, 2)} + infra ${formatCurrencyINR(m.actual_pilot_infra_cost_inr, 2)}`
+        ? `per rescued • LLM ${formatCurrencyINR(m.actual_pilot_llm_cost_inr, 2)} + infra ${formatCurrencyINR(m.actual_pilot_infra_cost_inr, 2)} + voice ${formatCurrencyINR(m.actual_pilot_voice_cost_inr, 2)}`
         : "web-chat pilot spend only",
       tooltip: m?.cost_scope_note,
       icon: IndianRupee,

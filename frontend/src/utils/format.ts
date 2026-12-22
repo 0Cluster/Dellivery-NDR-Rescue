@@ -98,6 +98,13 @@ export function formatEventLabel(eventType: string): string {
     pincode_serviceability_checked: "Pincode Serviceability Checked",
     pincode_city_mismatch: "Pincode / City Mismatch Warning",
     action_blocked_by_brand_config: "Action Blocked (Brand Config)",
+    voice_call_triggered: "Voice Fallback Triggered",
+    voice_call_status_updated: "Voice Call Status Updated",
+    voice_call_failed: "Voice Call Failed",
+    voice_confirmed_action_executed: "Voice Outcome Write Executed",
+    voice_confirmed_action_skipped: "Voice Outcome Write Skipped",
+    voice_stop_calling_opt_out: "Voice STOP → Permanent Opt-out",
+    voice_outcome_validation_failed: "Voice Outcome Rejected",
   };
   return map[eventType] ?? humanizeCode(eventType);
 }

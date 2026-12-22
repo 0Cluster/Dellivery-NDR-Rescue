@@ -134,9 +134,9 @@ Adversarial coverage includes phrasing variants, mixed Hindi+English, Sunday/out
 
 ### ₹ Cost per Rescued Shipment (`/ops` KPI strip shows both separately)
 
-1. **Actual pilot cost / rescued shipment (web-chat):**
-   `(Σ usage_logs.cost_inr + PILOT_MONTHLY_INFRA_INR) / rescued_count`.
-   LLM token spend comes from `usage_logs` (Gemini 2.5 Flash masked-context calls); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway/Vercel monthly bill to include it).
+1. **Actual pilot cost / rescued shipment (web-chat + voice fallback):**
+   `(Σ usage_logs.cost_inr + PILOT_MONTHLY_INFRA_INR + Σ voice_calls.cost_inr) / rescued_count`.
+   LLM token spend comes from `usage_logs` (Gemini 2.5 Flash masked-context calls); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway/Vercel monthly bill to include it). Actual voice fallback per-call spend is tracked separately in `actual_pilot_voice_cost_inr`, `actual_voice_calls_count`, and `actual_voice_cost_per_call_inr`, and shown in the `/ops` KPI sub-label + per-call Voice tab.
 2. **Projected production WhatsApp estimate (clearly labeled hypothetical, never mixed into pilot spend):**
    `(actual_pilot_total_cost + total_contacted × WA_session_fee) / rescued_count`, with configurable India utility/service session range `₹0.35–₹0.88` (`WHATSAPP_SESSION_COST_INR_LOW/HIGH`), compared separately against Ritu's **₹10** ceiling (`RESCUE_COST_CEILING_INR`).
 
@@ -189,6 +189,20 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
   > Customer: மன்னிக்கவும், 641012
   > Agent: '64101' என்பது சரியான 6 இலக்க பின்கோடு அல்ல. மற்ற முகவரி விவரங்கள் சேமிக்கப்பட்டுள்ளன — சரியான 6 இலக்க பின்கோடை அனுப்பவும்.
 
+### Bonus 3 — Outbound Voice Fallback for Non-Responders (`ENABLE_VOICE_FALLBACK=true`)
+- **Trigger rule (all enforced server-side):** exactly **1 unanswered chat reminder** (reminder sent, no customer reply after it), phone HMAC **not** in `customer_opt_outs`, fresh atomic DB re-check of `human_takeover == false`, and within **09:00–20:00 IST** calling hours (`VOICE_ALLOWED_START_HOUR_IST` / `VOICE_ALLOWED_END_HOUR_IST`, with `VOICE_CALLING_HOURS_OVERRIDE=true` for demos). Background loop auto-calls escalated `no_reply` conversations; `/ops` also shows a **Trigger Voice Fallback** button only for escalated `no_reply` shipments.
+- **Provider adapter:** `VOICE_PROVIDER=twilio` sends a real outbound call via Twilio Voice REST + TwiML `<Gather input="dtmf speech">` with status callbacks (`/webhooks/voice`, `/webhooks/voice/twiml/{voice_call_id}`). When paid telephony keys/credits are unavailable, `VOICE_PROVIDER=mock` (default) runs a deterministic sandbox provider that persists the identical lifecycle and accepts the same webhook callback contract (`POST /webhooks/voice`).
+- **Idempotent single call per NDR:** the trigger mints a unique `action_intent_id` and `idempotency_key = voice-{action_intent_id}`, persists the `voice_calls` row (unique `awb` + `action_intent_id`) **before** contacting the provider, and repeat triggers return the existing record without placing a second call. Provider failures are recorded as `failed`.
+- **Multilingual script (EN / Hinglish / HI / TA):** brief script with brand + AWB last 4 only (no customer name/phone/address), offering re-attempt slot confirmation or return (RTO) and `stop calling` opt-out; explicitly states **no discounts or refunds** are available. `stop calling` / `outcome=stop_calling` writes a permanent customer-level `customer_opt_outs` row keyed by `phone_hmac` and syncs TMS `/opt-out`.
+- **Webhook callback contract:** `POST /webhooks/voice` accepts JSON or Twilio form-encoded status/gather callbacks (`CallSid`, `CallStatus`, `CallDuration`, `Price`, `Digits`, `SpeechResult`, `summary`, `outcome`, `cost_inr`, optional `date`/`slot`/`day_offset`). It updates `voice_calls` (`initiated` / `ringing` / `answered` / `no_answer` / `failed`, summary, outcome, duration, `cost_inr`) and appends `voice_call_status_updated` timeline events. Twilio `Price` USD is converted with `USD_TO_INR`.
+- **Confirmed voice outcomes reuse the exact write pipeline:** confirmed re-attempt slots / RTO / opt-out go through `execute_confirmed_action` → unique `pending_writes` row + `Idempotency-Key: ndr-{action_intent_id}` + mandatory `GET /v1/shipments/{awb}` reconciliation on ambiguous writes. Repeated callbacks reuse `outcome_write_intent_id` and never mint a second write.
+- **Ops visibility:** shipment header voice status pill, **Voice** tab listing each call’s `action_intent_id` / `idempotency_key` / provider id / status / outcome / summary / script / duration / `cost_inr`, and timeline labels for voice events.
+- **Automated coverage:** `tests/test_voice_fallback.py` (flag gate, reminder/opt-out/takeover/IST-hours rules + override, duplicate trigger idempotency, multilingual scripts, webhook status/summary/USD→INR cost/timeline, confirmed-slot reconciliation with dropped response, STOP permanent opt-out blocking future shipments, cost-metric separation, background batch eligibility).
+- **Live verification steps:**
+  1. Set Railway `ENABLE_VOICE_FALLBACK=true` (optionally `VOICE_PROVIDER=mock`) and redeploy backend; set `VOICE_CALLING_HOURS_OVERRIDE=true` only if demoing outside 09:00–20:00 IST. Redeploy the frontend bundle for the `/ops` Voice tab/button.
+  2. Pick an escalated `no_reply` shipment (or create one through chat + scheduler), click **Trigger Voice Fallback** in `/ops`, and confirm one `voice_calls` row with `action_intent_id` + `idempotency_key=voice-...` and a `voice_call_triggered` timeline event; clicking again returns the same call.
+  3. `POST /webhooks/voice` with the returned `provider_call_id`/`voice_call_id` and `{"status":"answered","cost_inr":...,"outcome":"reattempt_confirmed","date":"...","slot":"morning","summary":"..."}` (or real Twilio callback) and confirm `/api/ops/shipments/{awb}` shows the status/outcome summary/cost, the timeline updates, a `pending_writes` row is confirmed via reconciliation, and `/api/ops/metrics` reports `actual_pilot_voice_cost_inr` separately.
+
 ---
 
 ## Deployment
@@ -219,4 +233,8 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 | `TMS_RATE_LIMIT_RPM` | `25` | Conservative per-key limit under TMS's 30 rpm cap |
 | `REMINDER_DELAY_SECONDS` | `900` | Inactivity delay before sending the single reminder |
 | `ENABLE_PINCODE_SERVICEABILITY` | `true` | Track C Bonus 1 pre-write pincode serviceability lookup + per-key TTL cache |
-| `ENABLE_VOICE_FALLBACK` | `false` | Track C Bonus 3 flag (keep `false` until Track A gate passes) |
+| `ENABLE_VOICE_FALLBACK` | `false` | Track C Bonus 3 outbound voice fallback flag (gates trigger + `/health` feature boolean) |
+| `VOICE_PROVIDER` | `mock` | `mock` deterministic sandbox or `twilio` real Twilio Voice adapter |
+| `VOICE_ALLOWED_START_HOUR_IST` / `VOICE_ALLOWED_END_HOUR_IST` | `9` / `20` | Allowed IST calling window (09:00–20:00) |
+| `VOICE_CALLING_HOURS_OVERRIDE` | `false` | Demo-only override to bypass IST calling-hours guard |
+| `VOICE_TWILIO_*` / `VOICE_PUBLIC_BASE_URL` | empty | Twilio Voice credentials, caller ID, and public callback base URL |
