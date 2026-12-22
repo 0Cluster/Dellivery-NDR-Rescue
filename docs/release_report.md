@@ -3,7 +3,7 @@
 ## Revisions
 
 - **Baseline reviewed:** `237a53501ba3317e330677c8e0283568768a8d8a`
-- **Implemented remediation:** Phases 0–6 on `main`, latest feature commit `5d3b881` plus this Phase 6 eval/docs handoff commit (CI runs on both).
+- **Implemented remediation:** Phases 0–6 on `main`, latest feature commit `5d3b881` plus Phase 6 handoff commit `c5329fe` (CI green on both).
 - **Dataset:** original 300-conversation gold pack under `1797841775583-dellivery_pack_v1.1/` was not modified or committed.
 
 ## Completed phases and files changed
@@ -57,7 +57,7 @@ All IDs were exercised offline in the final suite (`137 passed`), except where n
 
 - **Backend pytest:** `137 passed` in local offline SQLite/MockTransport suite (Python 3.14 local venv; CI uses Python 3.12).
 - **Frontend:** `npm run typecheck` and `npm run build` passed; production bundle rebuilt (`assets/index-oDLhaWj5.js`).
-- **CI:** GitHub Actions run `51100047317` passed for `5d3b881` (pytest, offline adversarial gate, disposable PostgreSQL Alembic `upgrade head`/`current`, Windows `Asia/Kolkata` check, frontend typecheck/build). The Phase 6 handoff commit is verified by its own push CI run.
+- **CI:** GitHub Actions run `51100047317` passed for `5d3b881` and run `51102374498` passed for Phase 6 handoff commit `c5329fe` (pytest, offline adversarial gate, disposable PostgreSQL Alembic `upgrade head`/`current`, Windows `Asia/Kolkata` check, frontend typecheck/build).
 - **Migrations:** CI disposable PostgreSQL rehearsal passed on `0001→0003`; no destructive downgrade was attempted.
 
 ## Offline and live results (separate denominators)
