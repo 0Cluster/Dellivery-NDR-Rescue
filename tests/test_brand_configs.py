@@ -437,7 +437,7 @@ async def test_brand_config_injected_into_masked_llm_context_and_gemini_prompt(
 
     client = GeminiClient(
         api_key="fake-key",
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         transport=httpx.MockTransport(handler),
     )
     decision = await client.classify(

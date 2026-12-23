@@ -2,7 +2,7 @@
 
 AI agent and live Gurugram ops console that rescues failed Cash-on-Delivery (COD) shipments (NDRs) over a WhatsApp-style web chat in **English, Hinglish, Hindi (Devanagari), and Tamil**, writes verified outcomes back to the flaky Dellivery TMS sandbox idempotently, and gives ops agents live visibility with human takeover.
 
-Built for **India AI Open Round 2 — FDE Build**. See [docs/discovery.md](docs/discovery.md) (≤ 2 pages) for user research, metrics, pilot scope, and risks, and [plan.md](plan.md) for the live build checklist.
+Built for **India AI Open Round 2 — FDE Build**. See [ARCHITECTURE.md](ARCHITECTURE.md) for the architecture diagram, data model, request sequences, and trade-offs, [docs/discovery.md](docs/discovery.md) (≤ 2 pages) for user research, metrics, pilot scope, and risks, and [plan.md](plan.md) for the live build checklist.
 
 ---
 
@@ -11,6 +11,17 @@ Built for **India AI Open Round 2 — FDE Build**. See [docs/discovery.md](docs/
 - **Ops Console (`/ops`):** `https://dellivery-ndr-rescue-orcin.vercel.app/ops`
 - **Customer Web Chat (`/chat/:awb`):** `https://dellivery-ndr-rescue-orcin.vercel.app/chat/<AWB>`
 - **Backend API (`/health`):** `https://dellivery-ndr-rescue-production.up.railway.app/health`
+
+---
+
+## Test Logins & Access
+
+**No test login is required.** This submission is a public demo build with no seeded user accounts or auth/RBAC (Phase 7 production hardening is explicitly deferred):
+
+- **Ops Console (`/ops`):** open the live URL directly in an incognito window. There is no username/password gate; the console polls the deployed backend.
+- **Customer Web Chat (`/chat/:awb`):** open the URL with any seeded shipment AWB, for example `/chat/DLV4329101999` (or seed a fresh NDR via the TMS sandbox / eval hook).
+- **Evaluator access:** call the exact `/api/eval/*` hooks with `ENABLE_EVAL_HOOKS=true`. Every `POST /api/eval/conversations` request must pass the evaluator's own sandbox `tms_api_key`; the backend never substitutes a global env key.
+- **Secrets:** `GEMINI_API_KEY`, TMS keys, `DATABASE_URL`, `PHONE_HMAC_PEPPER`, and `DATA_ENCRYPTION_KEY` live only in `.env` locally and Railway/Vercel environment variables — never in the repo, browser bundle, or logs.
 
 ---
 
@@ -23,7 +34,7 @@ flowchart LR
     Client["TMS Client\n(per-key rate limit, retry,\naction_intent_id key, reconcile)"]
     DB["PostgreSQL\n(shipments, customer_opt_outs,\nconversations, messages, timeline,\npending_writes, usage_logs)"]
     Local["Pre-LLM Pipeline\n(Opt-out / Takeover -> Local Address\nExtract -> Persist -> Mask PII)"]
-    Orch["Shared Orchestrator\n(Gemini 2.5 Flash masked JSON ->\nValidators -> Takeover/Anti-promise)"]
+    Orch["Shared Orchestrator\n(Gemini 3.5 Flash-Lite masked JSON ->\nValidators -> Takeover/Anti-promise)"]
     Eval["Eval Hooks\n(ENABLE_EVAL_HOOKS=true)"]
     Chat["Customer Chat\n(/chat/:awb, 5s poll)"]
     Ops["Ops Console\n(/ops, 6s poll w/ pause)"]
@@ -36,6 +47,8 @@ flowchart LR
     Ops <--> DB
     Ops --> Client
 ```
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full component responsibilities, ER data model, write/reconciliation and STOP sequences, and design trade-offs.
 
 ### Non-Negotiable Safety & Reliability Guarantees
 - **PII-Safe Extraction Order:** `opt-out/takeover check → local address/landmark/pincode extraction → persist → mask PII → LLM`. Raw phone numbers, street addresses, landmarks, and customer names never enter Gemini prompts or logs.
@@ -137,7 +150,7 @@ Adversarial coverage includes 77 distinct scenarios parameterized across all fou
 
 1. **Actual pilot cost / rescued shipment (web-chat + voice fallback):**
    `(Σ usage_logs.cost_inr + PILOT_MONTHLY_INFRA_INR + Σ voice_calls.cost_inr) / rescued_count`.
-   LLM token spend comes from `usage_logs` (Gemini 2.5 Flash masked-context calls); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway/Vercel monthly bill to include it). Actual voice fallback per-call spend is tracked separately in `actual_pilot_voice_cost_inr`, `actual_voice_calls_count`, and `actual_voice_cost_per_call_inr`, and shown in the `/ops` KPI sub-label + per-call Voice tab.
+   LLM token spend comes from `usage_logs` (Gemini 3.5 Flash-Lite masked-context calls, valued at paid-tier reference rates; the live demo's Google AI Studio free-tier token invoice is ₹0); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway/Vercel monthly bill to include it). Actual voice fallback per-call spend is tracked separately in `actual_pilot_voice_cost_inr`, `actual_voice_calls_count`, and `actual_voice_cost_per_call_inr`, and shown in the `/ops` KPI sub-label + per-call Voice tab.
 2. **Projected production WhatsApp estimate (clearly labeled hypothetical, never mixed into pilot spend):**
    `(actual_pilot_total_cost + total_contacted × WA_session_fee) / rescued_count`, with configurable India utility/service session range `₹0.35–₹0.88` (`WHATSAPP_SESSION_COST_INR_LOW/HIGH`), compared separately against Ritu's **₹10** ceiling (`RESCUE_COST_CEILING_INR`).
 
@@ -182,7 +195,7 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 - **Strict script mirroring enforced:** every agent message is tagged with the language active when it was emitted (`eval/run_eval.py`), and `eval/script_checks.py` asserts Unicode script share against the target script — Devanagari for `hi`, Tamil for `ta`, Latin for `en`/`hinglish` — with echoed Latin address/brand tokens stripped first. Aggregated per language in the eval report (`Script mirror: 300/300`, avg share `hi 0.96`, `ta 0.96`).
 - **Adversarial cross-script coverage:** Devanagari input on a Hinglish shipment → Devanagari replies; Tamil input on an English shipment → Tamil replies; Roman Hinglish input on a Devanagari shipment → Roman Hinglish replies. All 77/77 adversarial cases pass.
 - **Tone polish:** re-attempt dates and invalid-date date options now render naturally per language (`7 जनवरी 2026`, `6 ஜனவரி 2026`, `7 Jan 2026`) instead of raw ISO strings; slots use native labels (`शाम`, `மாலை`, `shaam`).
-- **Transcript review:** 17 multi-turn HI + TA transcripts (covering `address_update`, `must_reject_pincode`, `reattempt`, `prepaid`, `rto`, `no_promise`, `close_politely`, `redirect`) generated with live masked-context Gemini calls in offline sandbox mode and reviewed for natural phrasing, polite register, and zero hallucinated promises — saved in [eval/transcripts_review.md](eval/transcripts_review.md).
+- **Transcript review:** 17 multi-turn HI + TA transcripts (covering `address_update`, `must_reject_pincode`, `reattempt`, `prepaid`, `rto`, `no_promise`, `close_politely`, `redirect`) generated with live masked-context Gemini calls in offline sandbox mode and reviewed for natural phrasing, polite register, and zero hallucinated promises — saved in [eval/transcripts_review.md](eval/transcripts_review.md). (Those transcripts were generated while `gemini-2.5-flash` was configured; the live model switched to `gemini-3.5-flash-lite` on 2026-12-23.)
 - **Live verification (deployed backend, `2026-12-22`):** fresh TMS sandbox tenant + `/api/eval/*` hooks → Devanagari input got `कृपया पुष्टि करें: दोबारा डिलीवरी 23 दिसंबर 2026 (शाम) को तय करें?`, Tamil input got `உறுதிப்படுத்தவும்: 23 டிசம்பர் 2026 (காலை) அன்று மீண்டும் டெலிவரி செய்யலாமா?`, Roman Hinglish input got `Kripya confirm karein: re-attempt 23 Dec 2026 (shaam)...` — all 100% target-script share.
 - **Font rendering:** `frontend/index.html` loads `Noto Sans Devanagari` and `Noto Sans Tamil` and `tailwind.config.js` sets the font stack (`Inter`, `Noto Sans Devanagari`, `Noto Sans Tamil`), covering web chat (`/chat/:awb`) and `/ops` transcripts. Sample HI/TA exchange from the review file:
   > Customer: पता गलत है। House 14, 2nd Cross, Kamaraj Nagar, Hanuman temple के पास, पिनकोड 22601
@@ -207,6 +220,56 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 
 ---
 
+## Feature Status
+
+| Area | Status | Evidence / notes |
+|---|---|---|
+| **Track A essentials** — TMS poll/webhook ingest, 4-language agent, 5 TMS writes, `action_intent_id` idempotency, reconciliation, permanent STOP, takeover guard, ops console, web chat | ✅ Implemented & live-verified | Backend/frontend CI green; live sandbox re-verification on 2026-12-22 (EN/Hinglish/HI/TA flows, STOP, missing-phone STOP); public `/ops` and `/chat/:awb` live. |
+| **Track B G1** — 300-row + 77 adversarial eval harness, honest cost reporting | ✅ Implemented; offline verified | Offline deterministic suite: 300/300 actions, 77/77 adversarial, safety 0/0/0, duplicate effects 0. Full live `--llm gemini` 300-row benchmark **not run** (live spot checks only). |
+| **Track B G2** — per-brand config, enforcement, ops editor | ✅ Implemented & live-verified | 10 pilot brands seeded; blocked actions return localized reply + timeline event + zero TMS calls. |
+| **Track C Bonus 1** — pincode serviceability lookup, cache, timeline badge | ✅ Implemented & live-verified | Flag `ENABLE_PINCODE_SERVICEABILITY=true`; live malformed/unserviceable/recovery flows verified 2026-12-22. |
+| **Track C Bonus 2** — native Devanagari/Tamil script mirroring + tone polish | ✅ Implemented & live-verified | Script mirror 300/300; 17 HI/TA transcripts reviewed (generated with `gemini-2.5-flash` before the 3.5 Flash-Lite switch); deployed script checks passed 2026-12-22. |
+| **Track C Bonus 3** — outbound voice fallback | ✅ Implemented; mock live-verified; Twilio adapter **unverified** | Flag `ENABLE_VOICE_FALLBACK=true`, `VOICE_PROVIDER=mock`; live mock lifecycle + webhook + reconciliation verified 2026-12-22. Real paid Twilio call not run (no paid credentials/consent). |
+| **Live LLM** — Gemini 3.5 Flash-Lite (Google AI Studio free-tier key) | ✅ Configured | Default `GEMINI_MODEL=gemini-3.5-flash-lite`; `/health` exposes provider/model/configured; live verification recorded below. |
+| **Phase 7 hardening** — ops auth/RBAC, expiring chat links, webhook signature validation, retention | ⏸ Deferred (not implemented) | Public demo has no login; documented as a pilot limitation. |
+| **Repo hygiene** — public repo, no secrets in history, README/ARCHITECTURE | ✅ Verified | `.env` untracked/ignored; placeholder-only `.env.example`; repo public. |
+
+### Live Gemini 3.5 Flash-Lite Verification
+
+Switching the deployed backend from `gemini-2.5-flash` to `gemini-3.5-flash-lite` is verified on the live URL:
+
+1. `GET /health` → `llm.model == "gemini-3.5-flash-lite"` and `llm.configured == true` (key comes from the Railway env var configured with a Google AI Studio free-tier key; never exposed).
+2. `GET /api/ops/diagnostics` → `llm_model == "gemini-3.5-flash-lite"`, `gemini_configured == true`.
+3. A fresh-TMS-tenant call through the exact deployed `POST /api/eval/conversations` + `POST /api/eval/conversations/{id}/messages` hooks produced a live model reply and incremented the `usage_logs`-backed `actual_pilot_llm_cost_inr` metric, confirming a successful masked-context Gemini 3.5 Flash-Lite call (not just configuration).
+
+---
+
+## AI Usage Log
+
+### Model, provider, and configuration
+- **Live customer/ops LLM:** Google **Gemini 3.5 Flash-Lite** (`gemini-3.5-flash-lite`) via the Google AI Generative Language API (`v1beta/models/{model}:generateContent`), configured by `GEMINI_MODEL` and authenticated with a free-tier **Google AI Studio** API key (`GEMINI_API_KEY`, sent in the `x-goog-api-key` header — never in URLs or logs). The live model was switched from `gemini-2.5-flash` to `gemini-3.5-flash-lite` on 2026-12-23.
+- **Request shape:** structured JSON output (`responseMimeType=application/json` + fixed response schema), temperature `0.0`, `maxOutputTokens=256`, `LLM_TIMEOUT_SECONDS=12`. Allowed intents are fixed to the 11-value classifier enum.
+- **Voice:** the live demo uses the deterministic `mock` voice provider (`VOICE_PROVIDER=mock`); no generative voice model is invoked. The Twilio adapter exists for real calls but was not exercised with paid credentials.
+
+### What the AI sees (masked context only)
+- **Mandatory local order:** `opt-out/takeover check → secure local structured extraction → persist fields → mask PII → LLM`.
+- **Allowlisted LLM context:** `reason_code`, `brand`, non-PII `brand_config` metadata (tone, languages, allowed actions), conversation `state`, `language_hint`, `city`, `cod_amount`, `masked_message`, address-presence flags, pending action/draft, and expected field. `sanitize_llm_context()` recursively scrubs unexpected keys and phone/email patterns.
+- **Never sent to the LLM or written to app logs:** raw phone numbers, customer names, street addresses (`line1`/`landmark`), pincodes before masking, emails, TMS API keys, or Gemini keys. The orchestrator runs deterministic post-LLM validators (date/slot, address fields, brand policy, anti-promise, confirmation-before-write), so model output cannot directly cause an unconfirmed or unsafe TMS write.
+
+### Logged usage and cost calculation
+- Every successful Gemini call with token metadata writes a row to `usage_logs` (`conversation_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `cost_inr`, `created_at`); failed/malformed calls log no tokens and fall back deterministically.
+- **Reference cost formula:** `(input_tokens / 1e6 × $0.30 + output_tokens / 1e6 × $2.50) × USD_TO_INR` (default `86.0`). These are Gemini 3.5 Flash-Lite paid-tier list rates kept as a conservative ceiling; the live demo's Google AI Studio **free-tier** token invoice is **₹0** for input/output tokens, and the `/api/ops/metrics` scope note states this explicitly.
+- **What `/api/ops/metrics` reports:** `actual_pilot_llm_cost_inr`, `actual_pilot_infra_cost_inr` (`PILOT_MONTHLY_INFRA_INR`, configurable; default `0`), `actual_pilot_voice_cost_inr` (`voice_calls.cost_inr`, tracked separately), `actual_pilot_total_cost_inr`, and verified-rescue amortization. The hypothetical WhatsApp Business API session-fee projection is computed and shown separately (average ₹0.35–₹0.88 per contacted shipment) and never mixed into pilot spend. `/ops` renders Actual Pilot ₹ and Projected WA ₹ in separate KPI cards.
+- **Eval token usage:** offline runs use the deterministic `eval/stub_llm.py` (zero network/LLM tokens). Live-model runs use the same `GeminiClient` and report token/cost usage through `usage_logs`.
+
+### Evaluation and model-usage disclosure
+- **Offline suite (`offline_stub_fake_tms`, default):** the real orchestrator, local extractors, masking, safety pipeline, idempotent write executor, and fake TMS are exercised with a deterministic stub classifier: **300/300** gold actions, **300/300** language match, **300/300** script mirror, **11/11** `must_reject_pincode`, **77/77** adversarial cases, safety violations **0 / 0 / 0**, duplicate applied effects **0**.
+- **Live masked-context Gemini:** used for the 17 HI/TA transcript review in [eval/transcripts_review.md](eval/transcripts_review.md) (generated with `gemini-2.5-flash` before the switch), deployed `/api/eval/*` spot checks, and the post-switch Gemini 3.5 Flash-Lite live verification above. A full 300-row live `--llm gemini` benchmark was **not** run; the harness marks missing credentials and exits nonzero rather than disguising a stub run as live-model evidence.
+- **Fail-safe behavior:** if the key is absent, the API times out/errors, or the JSON is malformed, `GeminiClient.classify()` returns `None` and the orchestrator falls back to deterministic local extraction without speculative writes.
+- **Detailed evidence:** see [docs/release_report.md](docs/release_report.md) for regression IDs R01–R28, CI runs, and explicitly unverified items.
+
+---
+
 ## Deployment
 
 ### Backend + PostgreSQL (Railway)
@@ -216,7 +279,8 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
   - `DATABASE_URL` (Railway Postgres — `postgres://` / `postgresql://` auto-normalized to `postgresql+asyncpg://`)
   - `PHONE_HMAC_PEPPER` (`openssl rand -hex 32`)
   - `DATA_ENCRYPTION_KEY` (valid Fernet key)
-  - `GEMINI_API_KEY` (optional fallback to deterministic extraction if unset)
+  - `GEMINI_API_KEY` (free-tier key from [Google AI Studio](https://aistudio.google.com/apikey); never commit it)
+  - `GEMINI_MODEL=gemini-3.5-flash-lite` (default in code; set explicitly on Railway too)
   - `CORS_ORIGINS` (your Vercel origin, e.g. `https://<app>.vercel.app`)
   - `ENABLE_EVAL_HOOKS=true`
 
@@ -234,6 +298,8 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 | `ENABLE_BACKGROUND_LOOPS` | `false` | Enables periodic NDR polling + 1-reminder/escalation loop |
 | `TMS_RATE_LIMIT_RPM` | `25` | Conservative per-key limit under TMS's 30 rpm cap |
 | `REMINDER_DELAY_SECONDS` | `900` | Inactivity delay before sending the single reminder |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Hosted Gemini model (masked-context structured JSON only) |
+| `GEMINI_API_KEY` | empty | Google AI Studio free-tier key for Gemini calls |
 | `ENABLE_PINCODE_SERVICEABILITY` | `true` | Track C Bonus 1 pre-write pincode serviceability lookup + per-key TTL cache |
 | `ENABLE_VOICE_FALLBACK` | `false` | Track C Bonus 3 outbound voice fallback flag (gates trigger + `/health` feature boolean) |
 | `VOICE_PROVIDER` | `mock` | `mock` deterministic sandbox or `twilio` real Twilio Voice adapter |

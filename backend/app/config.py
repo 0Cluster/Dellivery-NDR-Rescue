@@ -37,10 +37,10 @@ class Settings(BaseSettings):
     tms_retry_max_seconds: float = Field(default=3.0, ge=0.0)
     tms_max_retry_after_seconds: float = Field(default=60.0, ge=0.0)
 
-    # LLM (Gemini 2.5 Flash — wired in Phase A2)
+    # LLM (Gemini 3.5 Flash-Lite — Google AI Studio key, masked context only)
     llm_provider: str = "gemini"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     llm_timeout_seconds: float = 12.0
     usd_to_inr: float = 86.0
 

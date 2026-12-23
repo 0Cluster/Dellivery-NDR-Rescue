@@ -167,12 +167,14 @@ def test_ist_date_and_sunday_rules():
 
 async def test_gemini_client_parses_structured_json_and_usage():
     captured_body = {}
+    captured_url = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal captured_body
+        nonlocal captured_body, captured_url
         import json
 
         captured_body = json.loads(request.content.decode("utf-8"))
+        captured_url["url"] = str(request.url)
         return httpx.Response(
             200,
             json={
@@ -193,7 +195,7 @@ async def test_gemini_client_parses_structured_json_and_usage():
 
     client = GeminiClient(
         api_key="fake-test-key",
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         usd_to_inr=86.0,
         transport=httpx.MockTransport(handler),
     )
@@ -207,6 +209,7 @@ async def test_gemini_client_parses_structured_json_and_usage():
     assert decision.output_tokens == 30
     assert decision.cost_inr == compute_gemini_cost_inr(120, 30, usd_to_inr=86.0)
     assert captured_body["generationConfig"]["responseMimeType"] == "application/json"
+    assert "/models/gemini-3.5-flash-lite:generateContent" in captured_url["url"]
 
 
 async def test_gemini_client_malformed_or_failed_response_returns_none():

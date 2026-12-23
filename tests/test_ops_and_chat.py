@@ -82,7 +82,7 @@ async def test_ops_metrics_filters_takeover_and_manual_reply_guards(
             Message(conversation_id="c-ops-1", sender="agent", text="Hi opener", masked_text="Hi opener"),
             Message(conversation_id="c-ops-2", sender="agent", text="Namaste opener", masked_text="Namaste opener"),
             CustomerOptOut(phone_hmac=s2.phone_hmac, source_awb="OPS2", tms_opt_out_synced=True),
-            UsageLog(conversation_id="c-ops-1", provider="gemini", model="gemini-2.5-flash", input_tokens=100, output_tokens=20, cost_inr=0.02),
+            UsageLog(conversation_id="c-ops-1", provider="gemini", model="gemini-3.5-flash-lite", input_tokens=100, output_tokens=20, cost_inr=0.02),
             PendingWrite(
                 action_intent_id="intent-ok-1",
                 idempotency_key="ndr-intent-ok-1",

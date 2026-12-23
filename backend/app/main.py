@@ -209,6 +209,11 @@ def create_app() -> FastAPI:
         return {
             "status": "ok",
             "env": settings.app_env,
+            "llm": {
+                "provider": settings.llm_provider,
+                "model": settings.gemini_model,
+                "configured": bool(settings.gemini_api_key),
+            },
             "features": {
                 "eval_hooks": settings.enable_eval_hooks,
                 "pincode_serviceability": settings.enable_pincode_serviceability,

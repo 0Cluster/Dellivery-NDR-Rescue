@@ -12,7 +12,7 @@ Shared context and non-negotiable invariants for any AI agent or contributor wor
 - **Backend:** Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic + `httpx` + Pydantic v2.
 - **Database:** PostgreSQL in production (Railway); `sqlite+aiosqlite:///:memory:` for fast pytest runs.
 - **Frontend:** React + Vite + TypeScript + Tailwind CSS (Vercel).
-- **LLM:** Hosted `gemini-2.5-flash` (Google AI API) — structured JSON output on **masked** context only.
+- **LLM:** Hosted `gemini-3.5-flash-lite` (Google AI Studio free-tier key, Google AI API) — structured JSON output on **masked** context only.
 - **Voice (Track C Bonus 3):** Deferred until Track A, Track B, Bonus 1, and Bonus 2 are complete.
 
 ## 3. Repository Layout
@@ -40,7 +40,7 @@ Shared context and non-negotiable invariants for any AI agent or contributor wor
 │       ├── safety.py          # Opt-out, abuse, discount/refund, anti-promise, PII masker
 │       ├── extractors.py      # Secure local address/pincode/language extraction (pre-mask)
 │       ├── templates.py       # 4-lang (en/hinglish/hi/ta) openers & reply templates
-│       ├── llm_client.py      # Gemini 2.5 Flash structured JSON client (masked only)
+│       ├── llm_client.py      # Gemini 3.5 Flash-Lite structured JSON client (masked only)
 │       ├── orchestrator.py    # Shared live chat + eval orchestrator & safety pipeline
 │       ├── scheduler.py       # Single reminder (max 1) + unanswered escalation
 │       ├── eval_routes.py     # Exact /api/eval/* hooks (ENABLE_EVAL_HOOKS)

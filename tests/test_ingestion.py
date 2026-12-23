@@ -123,6 +123,9 @@ async def test_health_and_webhook_endpoints(db_session: AsyncSession):
         assert isinstance(features["pincode_serviceability"], bool)
         assert isinstance(features["eval_hooks"], bool)
         assert isinstance(features["voice_fallback"], bool)
+        llm = h.json()["llm"]
+        assert llm["provider"] == "gemini"
+        assert llm["model"] == "gemini-3.5-flash-lite"
 
         payload = {"event": "ndr.created", "data": _sample_event(awb="DLV701", ndr_id="NDR701")}
         r1 = await client.post("/webhooks/tms", json=payload)

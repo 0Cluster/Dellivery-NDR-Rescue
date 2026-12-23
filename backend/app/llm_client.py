@@ -12,7 +12,9 @@ from app.safety import sanitize_llm_context
 
 logger = logging.getLogger(__name__)
 
-# Gemini 2.5 Flash reference rates (USD per 1M tokens) — configurable for cost audits
+# Gemini 3.5 Flash-Lite reference rates (USD per 1M tokens) — paid-tier list price.
+# The live demo runs on a Google AI Studio free-tier key, where token billing is ₹0;
+# usage_logs still records this conservative paid-tier reference for cost ceilings.
 GEMINI_INPUT_USD_PER_1M = 0.30
 GEMINI_OUTPUT_USD_PER_1M = 2.50
 
@@ -65,7 +67,7 @@ class LLMDecision:
     output_tokens: int = 0
     cost_inr: float = 0.0
     provider: str = "gemini"
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
 
 
 class LLMClientProtocol(Protocol):
@@ -116,7 +118,7 @@ def _build_system_prompt(masked_context: dict[str, Any]) -> str:
 
 
 class GeminiClient:
-    """Thin async REST client for Gemini 2.5 Flash structured JSON on MASKED context only."""
+    """Thin async REST client for Gemini 3.5 Flash-Lite structured JSON on MASKED context only."""
 
     def __init__(
         self,

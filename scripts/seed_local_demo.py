@@ -225,7 +225,7 @@ async def seed() -> None:
                 UsageLog(
                     conversation_id="demo-conv-102",
                     provider="gemini",
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     input_tokens=420,
                     output_tokens=95,
                     cost_inr=0.042,

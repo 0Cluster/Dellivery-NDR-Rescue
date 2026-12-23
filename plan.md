@@ -2,7 +2,7 @@
 
 > **Rule #1:** Ship, verify, and deploy **Track A (Essentials: M1–M6 + Engineering + Eval Hooks)** to a working, tested state **before** spending time on **Track B (Good-to-Have)** or **Track C (Bonus +30)**. A broken core loses far more points than a missing bonus.
 >
-> **Current Status:** Track A ✅ · Track B G1/G2 ✅ · Bonus 1/2/3 ✅ · Remediation Phases 0–6 ✅ · Phase 7 production hardening **deferred** (see [docs/release_report.md](docs/release_report.md)). Offline eval: 300/300 gold actions, 77/77 adversarial cases, 0 safety violations, 0 duplicate effects; backend suite 137 passed.
+> **Current Status:** Track A ✅ · Track B G1/G2 ✅ · Bonus 1/2/3 ✅ · Remediation Phases 0–6 ✅ · Live LLM switched to `gemini-3.5-flash-lite` (Google AI Studio free-tier key) ✅ · Pre-submission docs (`README.md`, `ARCHITECTURE.md`) ✅ · Phase 7 production hardening **deferred** (see [docs/release_report.md](docs/release_report.md)). Offline eval: 300/300 gold actions, 77/77 adversarial cases, 0 safety violations, 0 duplicate effects; backend suite 137 passed.
 
 ---
 
@@ -114,7 +114,7 @@ flowchart LR
 - **Frontend:** **React / Vite** (TypeScript + Tailwind CSS) with:
   - `/ops` — Ops console (queue + filters refreshing every 5–10s, WhatsApp chat pane, timeline, human takeover toggle, KPI bar).
   - `/chat/:awb` — WhatsApp-style customer web chat UI. *(Keep any "Simulate Fresh NDR" helper as a dev/CLI testing script, not a core UI deliverable.)*
-- **LLM:** Hosted **Gemini 2.5 Flash** (Google AI API) with structured JSON output — avoids local inference overhead and keeps LLM spend well under ₹1/conversation.
+- **LLM:** Hosted **Gemini 3.5 Flash-Lite** (Google AI Studio free-tier key, Google AI API) with structured JSON output — avoids local inference overhead and keeps LLM spend well under ₹1/conversation.
 
 ### Working Tree / Directory Structure
 Keep this tree updated whenever files are added, moved, or removed so any agent has immediate context. See [AGENTS.md](AGENTS.md) for invariants and commands.
@@ -122,7 +122,8 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 ```text
 .
 ├── AGENTS.md                        # Agent onboarding, invariants, commands
-├── README.md                        # Architecture, setup, eval hooks, deployment guide [A5]
+├── ARCHITECTURE.md                  # Component diagram, ER data model, sequences, trade-offs [DONE]
+├── README.md                        # Setup, test access, feature status, AI usage log, deployment guide [A5]
 ├── plan.md                          # Build plan, working tree, live progress
 ├── .env.example                     # Env template (copy to .env; never commit)
 ├── .gitignore                       # Ignores .env, .venv, node_modules, dataset
@@ -156,7 +157,7 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │       ├── safety.py                # Opt-out, abuse, discount/refund, anti-promise, PII mask [A2]
 │       ├── extractors.py            # Secure local address/pincode/lang extraction (pre-mask) [A2]
 │       ├── templates.py             # 4-lang (en/hinglish/hi/ta) openers & reply templates [A2]
-│       ├── llm_client.py            # Gemini 2.5 Flash structured JSON client (masked only) [A2]
+│       ├── llm_client.py            # Gemini 3.5 Flash-Lite structured JSON client (masked only) [A2]
 │       ├── orchestrator.py          # Shared chat + eval orchestrator & safety pipeline [A2]
 │       ├── scheduler.py             # Single reminder (max 1) + unanswered escalation [A2]
 │       ├── eval_routes.py           # Exact /api/eval/* hooks (ENABLE_EVAL_HOOKS) [A2]
@@ -507,7 +508,7 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 ## 9. Decisions Locked for Build
 
 1. **Stack:** FastAPI (Python) + React/Vite (TypeScript/Tailwind) + PostgreSQL.
-2. **LLM provider & model:** Gemini 2.5 Flash (Google AI API).
+2. **LLM provider & model:** Gemini 3.5 Flash-Lite (Google AI Studio free-tier key, Google AI API; switched from Gemini 2.5 Flash on 2026-12-23).
 3. **Deployment target:** Railway (backend + PostgreSQL) + Vercel (frontend).
 4. **Voice provider (Track C Bonus 3):** Deferred — focus on Track A, Track B, Bonus 1 & Bonus 2 first.
 

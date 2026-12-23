@@ -296,6 +296,8 @@ async def ops_diagnostics(session: AsyncSession = Depends(get_db_session)) -> di
         "pending_openers_count": pending_openers,
         "voice_mode": (settings.voice_provider if settings.enable_voice_fallback else "disabled"),
         "gemini_configured": bool(settings.gemini_api_key),
+        "llm_provider": settings.llm_provider,
+        "llm_model": settings.gemini_model,
         "synced_at": _iso(utcnow()),
     }
 
@@ -474,7 +476,9 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
             "voice fallback per-call voice_calls.cost_inr (shown separately), amortized "
             "across verified rescued NDRs (succeeded/reconciled reattempt, address, or "
             "prepaid write, excluding superseding RTO). Projected WhatsApp = hypothetical "
-            "Business API session fee range added separately."
+            "Business API session fee range added separately. LLM usage_logs are valued at "
+            "Gemini paid-tier reference rates ($0.30 input / $2.50 output per 1M tokens); "
+            "the live demo's Google AI Studio free-tier token invoice is ₹0."
         ),
     }
 
