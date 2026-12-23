@@ -230,7 +230,7 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 | **Track C Bonus 1** — pincode serviceability lookup, cache, timeline badge | ✅ Implemented & live-verified | Flag `ENABLE_PINCODE_SERVICEABILITY=true`; live malformed/unserviceable/recovery flows verified 2026-12-22. |
 | **Track C Bonus 2** — native Devanagari/Tamil script mirroring + tone polish | ✅ Implemented & live-verified | Script mirror 300/300; 17 HI/TA transcripts reviewed (generated with `gemini-2.5-flash` before the 3.5 Flash-Lite switch); deployed script checks passed 2026-12-22. |
 | **Track C Bonus 3** — outbound voice fallback | ✅ Implemented; mock live-verified; Twilio adapter **unverified** | Flag `ENABLE_VOICE_FALLBACK=true`, `VOICE_PROVIDER=mock`; live mock lifecycle + webhook + reconciliation verified 2026-12-22. Real paid Twilio call not run (no paid credentials/consent). |
-| **Live LLM** — Gemini 3.5 Flash-Lite (Google AI Studio free-tier key) | ✅ Configured | Default `GEMINI_MODEL=gemini-3.5-flash-lite`; `/health` exposes provider/model/configured; live verification recorded below. |
+| **Live LLM** — Gemini 3.5 Flash-Lite (Google AI Studio free-tier key) | ✅ Configured & live-verified | Default `GEMINI_MODEL=gemini-3.5-flash-lite`; `/health` and `/api/ops/diagnostics` report the model; a live masked-context call succeeded on 2026-12-23 with a `usage_logs` cost delta. |
 | **Phase 7 hardening** — ops auth/RBAC, expiring chat links, webhook signature validation, retention | ⏸ Deferred (not implemented) | Public demo has no login; documented as a pilot limitation. |
 | **Repo hygiene** — public repo, no secrets in history, README/ARCHITECTURE | ✅ Verified | `.env` untracked/ignored; placeholder-only `.env.example`; repo public. |
 
@@ -238,9 +238,9 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 
 Switching the deployed backend from `gemini-2.5-flash` to `gemini-3.5-flash-lite` is verified on the live URL:
 
-1. `GET /health` → `llm.model == "gemini-3.5-flash-lite"` and `llm.configured == true` (key comes from the Railway env var configured with a Google AI Studio free-tier key; never exposed).
-2. `GET /api/ops/diagnostics` → `llm_model == "gemini-3.5-flash-lite"`, `gemini_configured == true`.
-3. A fresh-TMS-tenant call through the exact deployed `POST /api/eval/conversations` + `POST /api/eval/conversations/{id}/messages` hooks produced a live model reply and incremented the `usage_logs`-backed `actual_pilot_llm_cost_inr` metric, confirming a successful masked-context Gemini 3.5 Flash-Lite call (not just configuration).
+1. `GET /health` → `"llm":{"provider":"gemini","model":"gemini-3.5-flash-lite","configured":true}` (key comes from the Railway env var holding the Google AI Studio free-tier key; never exposed).
+2. `GET /api/ops/diagnostics` → `"llm_provider":"gemini"`, `"llm_model":"gemini-3.5-flash-lite"`, `"gemini_configured":true`.
+3. Live hook run on 2026-12-23 with fresh TMS tenant `gemini35-verify-6b554757` and seeded AWB `DLVSBCFC4EB2`: `POST /api/eval/conversations` returned a 207-char opener, then `POST /api/eval/conversations/{id}/messages` with `"Please deliver tomorrow morning"` returned `"Please confirm: schedule re-attempt for 24 Dec 2026 (morning). Reply 'Yes, correct' to confirm."` and the `usage_logs`-backed `actual_pilot_llm_cost_inr` metric increased from `₹0.6751` to `₹0.6986` (Δ `₹0.0235`), proving a successful masked-context Gemini 3.5 Flash-Lite call (not just configuration).
 
 ---
 

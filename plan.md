@@ -587,3 +587,16 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 - [ ] Authorized live Gemini benchmark and final-revision `eval/run_eval.py --live` run with fresh tenant key and sanitized evidence.
 - [ ] Real Twilio call with paid credentials + consenting test number (otherwise keep labeled mock demonstrated; paid calling unverified).
 - [ ] Optional business-impact projection view with explicit assumptions, never presented as observed savings.
+
+---
+
+## 11. Pre-Submission Docs & Live Gemini 3.5 Flash-Lite Switch (2026-12-23)
+
+- [x] Switched default LLM model to `gemini-3.5-flash-lite` (Google AI Studio free-tier key) in `config.py`, `llm_client.py`, `.env.example`, local `.env`, tests, scripts and active docs; kept the key only in local/Railway env (never committed).
+- [x] Exposed non-secret LLM metadata in `/health` (`llm.provider`, `llm.model`, `llm.configured`) and `/api/ops/diagnostics` (`llm_provider`, `llm_model`) for live verification.
+- [x] Created [ARCHITECTURE.md](ARCHITECTURE.md) with end-to-end diagram, component responsibilities, endpoint surface, ER data model, critical write/STOP/takeover/pincode/voice sequences, deployment topology and trade-offs.
+- [x] Updated `README.md` with Test Logins & Access (no login required; evaluator passes its own `tms_api_key`), consolidated Feature Status table, AI Usage Log (masked-context policy, `usage_logs`, free-tier vs paid-tier reference cost, offline stub vs live Gemini disclosure), and Architecture link.
+- [x] Offline verification: `137 passed` backend pytest; adversarial suite `77/77` with safety `0/0/0` and duplicate effects `0`.
+- [x] Live verification on deployed Railway URL: `/health` and `/api/ops/diagnostics` report `gemini-3.5-flash-lite` + `configured=true`; fresh-tenant hook run (`gemini35-verify-6b554757`, AWB `DLVSBCFC4EB2`) returned a masked-context reply and increased `actual_pilot_llm_cost_inr` from `₹0.6751` to `₹0.6986` (Δ `₹0.0235`).
+- [x] Public repo secret/history scan re-verified after the model switch; no `.env` or key patterns tracked; original 300-row gold pack untouched.
+- [x] Commits pushed to public `main` with normal dates on 2026-12-21, 2026-12-22 and 2026-12-23 (no history rewriting).
