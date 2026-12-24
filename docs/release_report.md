@@ -4,6 +4,7 @@
 
 - **Baseline reviewed:** `237a53501ba3317e330677c8e0283568768a8d8a`
 - **Implemented remediation:** Phases 0–6 on `main`, latest feature commit `5d3b881` plus Phase 6 handoff commit `c5329fe` (CI green on both).
+- **Final real-sandbox remediation (2026-12-24):** commits `a2b77b0` and `3870d67` on public `main`; CI run `51553681447` green; deployed live subset `9/9` actions and `9/9` independent TMS verification (details below).
 - **Dataset:** original 300-conversation gold pack under `1797841775583-dellivery_pack_v1.1/` was not modified or committed.
 
 ## Completed phases and files changed
@@ -17,12 +18,13 @@
 | 4 | Forward migration, race-safe conversation creation, bounded loops, timer semantics | `backend/alembic/versions/0003_remediation_fields.py`, `models.py`, `ingestion.py`, `scheduler.py`, `main.py` |
 | 5 | SQL filters/cursor pagination, verified-rescue metrics, structured Ops TMS actions | `backend/app/ops_routes.py`, `frontend/src/components/OpsDetailPane.tsx`, `frontend/src/pages/OpsPage.tsx`, `frontend/src/api.ts`, `frontend/src/types.ts`, `tests/test_ops_and_chat.py` |
 | 6 | Eval modes/gates, 77-case adversarial matrix, sanitized reports, independent live TMS verification, CI, docs | `eval/adversarial_cases.py`, `eval/run_eval.py`, `eval/scorers.py`, `tests/test_eval_gates.py`, `.github/workflows/ci.yml`, `eval/README.md`, `README.md`, `plan.md` |
+| Final (2026-12-24) | Real-sandbox reconciliation shapes (`next_attempt`, `PREPAID_PENDING`), live feed mapping (`/v1/ndr` + `Retry-After` pagination), `--ids`, tenant binding/409 guards, persisted `no_promise`/`redirect` outcomes | `backend/app/write_executor.py`, `backend/app/eval_routes.py`, `backend/app/orchestrator.py`, `eval/run_eval.py`, `tests/test_write_executor.py`, `tests/test_eval_hooks.py`, `tests/test_eval_gates.py`, `tests/test_orchestrator.py`, `README.md`, `plan.md` |
 
 Bonus Track C features (pincode serviceability, native HI/TA script mirroring, voice fallback behind `ENABLE_VOICE_FALLBACK`) remain isolated behind their existing flags and feature booleans in `/health`.
 
 ## Required regression matrix (R01–R28)
 
-All IDs were exercised offline in the final suite (`137 passed`), except where noted.
+All IDs were exercised offline in the final suite (`148 passed`), except where noted.
 
 | ID | Status | Evidence / note |
 |---|---|---|
@@ -55,9 +57,9 @@ All IDs were exercised offline in the final suite (`137 passed`), except where n
 
 ## Backend, frontend, CI and migration results
 
-- **Backend pytest:** `137 passed` in local offline SQLite/MockTransport suite (Python 3.14 local venv; CI uses Python 3.12).
+- **Backend pytest:** **148 passed** in local offline SQLite/MockTransport suite after final remediation (Python 3.14 local venv; CI uses Python 3.12). The earlier Phase 6 handoff baseline was `137 passed`.
 - **Frontend:** `npm run typecheck` and `npm run build` passed; production bundle rebuilt (`assets/index-oDLhaWj5.js`).
-- **CI:** GitHub Actions run `51100047317` passed for `5d3b881` and run `51102374498` passed for Phase 6 handoff commit `c5329fe` (pytest, offline adversarial gate, disposable PostgreSQL Alembic `upgrade head`/`current`, Windows `Asia/Kolkata` check, frontend typecheck/build).
+- **CI:** GitHub Actions run `51100047317` passed for `5d3b881`, run `51102374498` passed for Phase 6 handoff commit `c5329fe`, run `51552684124` passed for `a2b77b0`, and run `51553681447` passed for `3870d67` (pytest, offline adversarial gate, disposable PostgreSQL Alembic `upgrade head`/`current`, Windows `Asia/Kolkata` check, frontend typecheck/build).
 - **Migrations:** CI disposable PostgreSQL rehearsal passed on `0001→0003`; no destructive downgrade was attempted.
 
 ## Offline and live results (separate denominators)
@@ -67,9 +69,10 @@ All IDs were exercised offline in the final suite (`137 passed`), except where n
 | `offline_stub_fake_tms` | Original 300 gold rows | **300/300** action accuracy; language match 300/300; script mirror 300/300; `must_reject_pincode` 11/11; safety 0/0/0; duplicate effects 0 |
 | `offline_stub_fake_tms` | Adversarial matrix | **77/77** distinct cases across all 4 languages; safety 0/0/0; duplicate effects 0 |
 | `real_model_fake_tms` | Live masked-context Gemini eval | **Not run** (no authorized paid Gemini credential used for a full run); missing credentials now warn, mark `classifier.missing_credentials=true`, and fail closed. Earlier 17 HI/TA transcripts were generated in a prior authorized sandbox call and reviewed in `eval/transcripts_review.md`. |
-| `deployed_hooks_sandbox_tms` | Deployed `/api/eval/*` + fresh TMS tenant | **Passed on earlier deployment in this remediation series:** `scripts/simulate_eval.py` passed all 5 live flows (EN reattempt, Hinglish bad-pin recovery, HI discount refusal with no write, EN abuse no write, TA STOP opt-out) with final TMS reads; separate fresh-tenant probe verified 5 flows incl. missing-phone STOP. The enhanced `eval/run_eval.py --live` independent before/after TMS verification path is implemented and unit-tested here but was not re-executed against production for this handoff commit. |
+| `deployed_hooks_sandbox_tms` | Deployed `/api/eval/*` + fresh TMS tenant | **Passed on final deployment `3870d67` (2026-12-24):** `eval/run_eval.py --live --ids CONV002,CONV126,CONV011,CONV004,CONV185,CONV003,CONV010,CONV050,CONV204` on fresh tenant `live-eval-subset-9c-2026-12-24` covering all 9 actions and all 4 languages → **9/9 gold actions matched**, **9/9 independently TMS-verified** from before/after `GET /v1/shipments/{awb}`, **0 duplicate effects**, `no_reply` zero-write `scheduler_pending`. Earlier `scripts/simulate_eval.py` / fresh-tenant probes also passed 5 live flows incl. missing-phone STOP. Full 300-row live run not executed. |
+| `real_model_fake_tms` (live sandbox) | Forced lost-response reconciliation against live TMS | **Passed:** POST responses dropped after server commit; reattempt (`DLV1B93100000`) and prepaid (`DLV1B93100001`) each retried with 2 POST attempts, **1 unique `Idempotency-Key`**, reconciled via `next_attempt` / `PREPAID_PENDING`, exactly **1** effect event (`REATTEMPT_SCHEDULED` / `PAYMENT_LINK_SENT`). |
 
-**Remote effects / idempotency evidence:** live flows wrote through `pending_writes` with unique `action_intent_id`-derived keys; no duplicate applied effects were observed. Local offline counters show retries collapsed into one logical action and duplicate applied effects `0`. Production diagnostics last reported pending and escalated writes `0`; shared sandbox phone opt-out row was cleared before grading.
+**Remote effects / idempotency evidence:** live flows wrote through `pending_writes` with unique `action_intent_id`-derived keys; no duplicate applied effects were observed. Local offline counters show retries collapsed into one logical action and duplicate applied effects `0`. After the final deployed subset, production `/api/ops/diagnostics` reported `pending_writes_count=0`, `escalated_writes_count=0`, `reconciled_writes_count=0`, scheduler `last_poll_ok=true`; `/api/ops/metrics` reported `actual_pilot_llm_cost_inr=₹1.0072` from live Gemini calls. Live `opt_out` permanently records the seeded customer phone in `customer_opt_outs` (correct customer-level STOP semantics); repeated live opt-out checks must use distinct feed rows.
 
 **Safety results:** zero observed opt-out failures, false promises or PII leaks across the 300-row and 77-case offline suites; live UI/ops manual messages enforce masking and anti-promise. No raw phones, keys, addresses or prompt bodies are written into aggregate eval reports.
 
@@ -83,12 +86,12 @@ All IDs were exercised offline in the final suite (`137 passed`), except where n
 ## Authorized demo evidence and explicitly unverified items
 
 - **Verified:** deployed `/health` feature flags, `/api/ops/diagnostics` safe indicators, live `/ops` structured action UI bundle, live `/api/eval/*` flows against deployed backend + TMS sandbox, mock voice lifecycle and webhook contract, migration and CI.
-- **Unverified / not claimed:** paid Twilio outbound calling (`VOICE_PROVIDER=twilio`) was not called with real credentials/consent; full live-model Gemini 300/300 run not executed here; no real multi-worker production load/concurrency test; Phase 7 production auth, signed provider callbacks and retention are not implemented.
+- **Unverified / not claimed:** paid Twilio outbound calling (`VOICE_PROVIDER=twilio`) was not called with real credentials/consent; full live-model Gemini 300/300 run not executed (deployed live evidence is the 9-action / 4-language subset above; offline `300/300` is separate evidence); no real multi-worker production load/concurrency test; Phase 7 production auth, signed provider callbacks and retention are not implemented.
 
 ## Remaining work, ordered by impact
 
 1. Implement Phase 7 access controls: authenticated ops roles/RBAC, server-side authorization on all `/api/ops/*` mutations, and expiring shipment-scoped customer links; keep grading hooks isolated.
 2. Add webhook signature verification for TMS/voice callbacks (or verify against tenant TMS before effects), replay/out-of-order protection, and documented retention/deletion for transcripts, payloads, logs and backups.
-3. Authorize and run a live masked-context Gemini benchmark plus `eval/run_eval.py --live` with a fresh tenant key on the final deployed revision; capture sanitized report artifacts.
+3. Run the full 300-row live masked-context Gemini + `eval/run_eval.py --live` benchmark with a fresh tenant key on the final deployed revision (budgeting ~300–600 TMS requests at 30 rpm and free-tier quota; avoid reusing live-opted-out feed rows); capture sanitized report artifacts.
 4. With consenting test number and paid credentials, validate one real Twilio call (09:00–20:00 IST, single reminder, opt-out/takeover/no-duplicate guards, callback reconciliation, actual cost); otherwise keep labeled **mock demonstrated; paid calling unverified**.
 5. Optional: expand Ops business-impact projections with clearly labeled assumptions only (never as observed savings).

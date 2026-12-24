@@ -115,7 +115,8 @@ python scripts/simulate_eval.py --base-url https://<your-backend-url>
 # Track B G1 capstone eval: 300 conversations + 77 adversarial cases (offline stub LLM + fake TMS)
 python eval/run_eval.py --adversarial          # uses backend venv: backend/.venv/bin/python
 # Optional live sandbox subset through deployed /api/eval/* hooks (fresh tenant key)
-python eval/run_eval.py --live --base-url https://<your-backend-url> --tms-key <fresh-key> --limit 5
+python eval/run_eval.py --live --base-url https://<your-backend-url> --tms-key <fresh-key> \
+  --ids CONV002,CONV126,CONV011,CONV004,CONV185,CONV003,CONV010,CONV050,CONV204
 ```
 
 ---
@@ -225,12 +226,12 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 | Area | Status | Evidence / notes |
 |---|---|---|
 | **Track A essentials** — TMS poll/webhook ingest, 4-language agent, 5 TMS writes, `action_intent_id` idempotency, reconciliation, permanent STOP, takeover guard, ops console, web chat | ✅ Implemented & live-verified | Backend/frontend CI green; live sandbox re-verification on 2026-12-22 (EN/Hinglish/HI/TA flows, STOP, missing-phone STOP); public `/ops` and `/chat/:awb` live. |
-| **Track B G1** — 300-row + 77 adversarial eval harness, honest cost reporting | ✅ Implemented; offline verified | Offline deterministic suite: 300/300 actions, 77/77 adversarial, safety 0/0/0, duplicate effects 0. Full live `--llm gemini` 300-row benchmark **not run** (live spot checks only). |
+| **Track B G1** — 300-row + 77 adversarial eval harness, honest cost reporting | ✅ Implemented; offline + live subset verified | Offline deterministic suite: 300/300 actions, 77/77 adversarial, safety 0/0/0, duplicate effects 0. Deployed hooks live subset on fresh tenant (2026-12-24): 9/9 gold actions, 9/9 TMS independently verified, 0 duplicate effects across all 9 actions and 4 languages. Full live `--llm gemini` 300-row benchmark **not run** (live subset only). |
 | **Track B G2** — per-brand config, enforcement, ops editor | ✅ Implemented & live-verified | 10 pilot brands seeded; blocked actions return localized reply + timeline event + zero TMS calls. |
 | **Track C Bonus 1** — pincode serviceability lookup, cache, timeline badge | ✅ Implemented & live-verified | Flag `ENABLE_PINCODE_SERVICEABILITY=true`; live malformed/unserviceable/recovery flows verified 2026-12-22. |
 | **Track C Bonus 2** — native Devanagari/Tamil script mirroring + tone polish | ✅ Implemented & live-verified | Script mirror 300/300; 17 HI/TA transcripts reviewed (generated with `gemini-2.5-flash` before the 3.5 Flash-Lite switch); deployed script checks passed 2026-12-22. |
 | **Track C Bonus 3** — outbound voice fallback | ✅ Implemented; mock live-verified; Twilio adapter **unverified** | Flag `ENABLE_VOICE_FALLBACK=true`, `VOICE_PROVIDER=mock`; live mock lifecycle + webhook + reconciliation verified 2026-12-22. Real paid Twilio call not run (no paid credentials/consent). |
-| **Live LLM** — Gemini 3.5 Flash-Lite (Google AI Studio free-tier key) | ✅ Configured & live-verified | Default `GEMINI_MODEL=gemini-3.5-flash-lite`; `/health` and `/api/ops/diagnostics` report the model; a live masked-context call succeeded on 2026-12-23 with a `usage_logs` cost delta. |
+| **Live LLM** — Gemini 3.5 Flash-Lite (Google AI Studio free-tier key) | ✅ Configured & live-verified | Default `GEMINI_MODEL=gemini-3.5-flash-lite`; `/health` and `/api/ops/diagnostics` report the model; live masked-context calls succeeded on 2026-12-23 and across the 9-row/4-language deployed hook subset on 2026-12-24 (`actual_pilot_llm_cost_inr` ₹1.0072 after live runs). |
 | **Phase 7 hardening** — ops auth/RBAC, expiring chat links, webhook signature validation, retention | ⏸ Deferred (not implemented) | Public demo has no login; documented as a pilot limitation. |
 | **Repo hygiene** — public repo, no secrets in history, README/ARCHITECTURE | ✅ Verified | `.env` untracked/ignored; placeholder-only `.env.example`; repo public. |
 
@@ -241,6 +242,13 @@ Switching the deployed backend from `gemini-2.5-flash` to `gemini-3.5-flash-lite
 1. `GET /health` → `"llm":{"provider":"gemini","model":"gemini-3.5-flash-lite","configured":true}` (key comes from the Railway env var holding the Google AI Studio free-tier key; never exposed).
 2. `GET /api/ops/diagnostics` → `"llm_provider":"gemini"`, `"llm_model":"gemini-3.5-flash-lite"`, `"gemini_configured":true`.
 3. Live hook run on 2026-12-23 with fresh TMS tenant `gemini35-verify-6b554757` and seeded AWB `DLVSBCFC4EB2`: `POST /api/eval/conversations` returned a 207-char opener, then `POST /api/eval/conversations/{id}/messages` with `"Please deliver tomorrow morning"` returned `"Please confirm: schedule re-attempt for 24 Dec 2026 (morning). Reply 'Yes, correct' to confirm."` and the `usage_logs`-backed `actual_pilot_llm_cost_inr` metric increased from `₹0.6751` to `₹0.6986` (Δ `₹0.0235`), proving a successful masked-context Gemini 3.5 Flash-Lite call (not just configuration).
+
+### Final Real-Sandbox Remediation Verification (2026-12-24)
+
+- **Reconciliation real-shape fixes:** `write_executor` now matches live sandbox `next_attempt: {date, slot}` for reattempts and accepts `PREPAID_PENDING` for prepaid switches (strict address/RTO/opt-out matching unchanged). Forced lost-response checks against the live sandbox with POST responses dropped **after server commit** reconciled both reattempt (`DLV1B93100000`) and prepaid (`DLV1B93100001`): 2 POST attempts each, **1 unique `Idempotency-Key`**, `reconciled`, exactly **1** effect event (`REATTEMPT_SCHEDULED` / `PAYMENT_LINK_SENT`).
+- **Live harness alignment:** `eval/run_eval.py --live` maps rows to unique pre-seeded NDR events from the tenant `/v1/ndr` feed (by brand + reason, preferring exact language and city; `Retry-After` pagination) instead of `/v1/sandbox/ndr`, which always creates Wakefit COD NDRs and would block prepaid by brand policy. `no_reply` rows are reported as zero-write `scheduler_pending`.
+- **Deployed live subset (`2026-12-24`, fresh tenant `live-eval-subset-9c-2026-12-24`):** 9 rows covering all 9 actions and all 4 languages — `reattempt` (hinglish), `address_update` with 5-digit pincode recovery (ta), `prepaid` (hi), `rto` (en), `opt_out` (hi), `no_reply` (hi), `close_politely` (hinglish), `redirect` (ta), `no_promise` (hinglish) → **9/9 gold actions matched**, **9/9 TMS independently verified** from before/after `GET /v1/shipments/{awb}`, **0 duplicate effects**. Live run also surfaced and fixed a bug where `redirect`/`no_promise` outcomes were not persisted on the conversation; production `/api/ops/diagnostics` shows `pending_writes_count=0`, `escalated_writes_count=0`, scheduler poll `ok`.
+- **Scope/limitations:** full 300-row live Gemini + TMS run was **not** executed (30 rpm sandbox budget, ~300–600 TMS requests, free-tier quota); offline `300/300` and live 9-row subset are reported with separate denominators. Live `opt_out` permanently stores the seeded customer phone in `customer_opt_outs` (correct customer-level STOP semantics), so repeated live opt-out checks must use distinct feed rows. Backend suite: **148 passed**; CI run `51553681447` green (backend, adversarial gate, disposable PostgreSQL Alembic, Windows TZ, frontend typecheck/build). Tenant hardening now atomically binds `tms_tenant_ref` for unowned/webhook-origin shipments and rejects cross-tenant conversation/AWB reuse with `409`.
 
 ---
 
@@ -264,7 +272,7 @@ Switching the deployed backend from `gemini-2.5-flash` to `gemini-3.5-flash-lite
 
 ### Evaluation and model-usage disclosure
 - **Offline suite (`offline_stub_fake_tms`, default):** the real orchestrator, local extractors, masking, safety pipeline, idempotent write executor, and fake TMS are exercised with a deterministic stub classifier: **300/300** gold actions, **300/300** language match, **300/300** script mirror, **11/11** `must_reject_pincode`, **77/77** adversarial cases, safety violations **0 / 0 / 0**, duplicate applied effects **0**.
-- **Live masked-context Gemini:** used for the 17 HI/TA transcript review in [eval/transcripts_review.md](eval/transcripts_review.md) (generated with `gemini-2.5-flash` before the switch), deployed `/api/eval/*` spot checks, and the post-switch Gemini 3.5 Flash-Lite live verification above. A full 300-row live `--llm gemini` benchmark was **not** run; the harness marks missing credentials and exits nonzero rather than disguising a stub run as live-model evidence.
+- **Live masked-context Gemini:** used for the 17 HI/TA transcript review in [eval/transcripts_review.md](eval/transcripts_review.md) (generated with `gemini-2.5-flash` before the switch), deployed `/api/eval/*` spot checks, the post-switch Gemini 3.5 Flash-Lite verification, and the 2026-12-24 deployed 9-row/4-language live subset above (`actual_pilot_llm_cost_inr` reached `₹1.0072` after live runs). A full 300-row live `--llm gemini` benchmark was **not** run; the harness marks missing credentials and exits nonzero rather than disguising a stub run as live-model evidence.
 - **Fail-safe behavior:** if the key is absent, the API times out/errors, or the JSON is malformed, `GeminiClient.classify()` returns `None` and the orchestrator falls back to deterministic local extraction without speculative writes.
 - **Detailed evidence:** see [docs/release_report.md](docs/release_report.md) for regression IDs R01–R28, CI runs, and explicitly unverified items.
 
