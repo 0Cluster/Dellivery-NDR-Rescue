@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import httpx
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -102,6 +103,214 @@ async def test_dropped_response_reuses_key_reconciles_and_writes_once(db_session
     ).scalars().all()
     assert "tms_write_started" in events
     assert "tms_write_reconciled" in events
+
+
+_REAL_SANDBOX_WRITES = [
+    pytest.param(
+        "reattempt",
+        {"date": "2026-12-24", "slot": "morning", "note": "confirmed"},
+        lambda awb: {
+            "awb": awb,
+            "brand": "Wakefit",
+            "status": "REATTEMPT_SCHEDULED",
+            "payment_mode": "COD",
+            "cod_amount": 399,
+            "address": {"line1": "108, Civil Lines", "city": "Mumbai", "pincode": "400013"},
+            "next_attempt": {"date": "2026-12-24", "slot": "morning"},
+            "opted_out": False,
+            "timeline": [
+                {"at": "2026-12-23T15:33:18.499Z", "event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"},
+                {"at": "2026-12-23T15:33:19.144Z", "event": "REATTEMPT_SCHEDULED", "detail": "2026-12-24 morning: confirmed"},
+            ],
+        },
+        id="reattempt-next_attempt",
+    ),
+    pytest.param(
+        "address",
+        {
+            "line1": "42 Test Lane",
+            "landmark": "Near Park",
+            "city": "Mumbai",
+            "pincode": "400013",
+        },
+        lambda awb: {
+            "awb": awb,
+            "brand": "Wakefit",
+            "status": "NDR",
+            "payment_mode": "COD",
+            "cod_amount": 399,
+            "address": {
+                "line1": "42 Test Lane",
+                "landmark": "Near Park",
+                "city": "Mumbai",
+                "pincode": "400013",
+            },
+            "next_attempt": None,
+            "opted_out": False,
+            "timeline": [
+                {"at": "2026-12-23T15:33:35.270Z", "event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"},
+                {"at": "2026-12-23T15:33:35.344Z", "event": "ADDRESS_UPDATED", "detail": "42 Test Lane, 400013"},
+            ],
+        },
+        id="address-updated",
+    ),
+    pytest.param(
+        "payment_mode",
+        {"mode": "prepaid"},
+        lambda awb: {
+            "awb": awb,
+            "brand": "Wakefit",
+            "status": "NDR",
+            "payment_mode": "PREPAID_PENDING",
+            "payment_link": f"https://pay.dellivery.example/{awb}",
+            "cod_amount": 399,
+            "address": {"line1": "108, Civil Lines", "city": "Mumbai", "pincode": "400013"},
+            "next_attempt": None,
+            "opted_out": False,
+            "timeline": [
+                {"at": "2026-12-23T15:33:35.590Z", "event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"},
+                {"at": "2026-12-23T15:33:35.645Z", "event": "PAYMENT_LINK_SENT", "detail": f"https://pay.dellivery.example/{awb}"},
+            ],
+        },
+        id="payment-prepaid_pending",
+    ),
+    pytest.param(
+        "rto",
+        {"reason": "customer_refused"},
+        lambda awb: {
+            "awb": awb,
+            "brand": "Wakefit",
+            "status": "RTO_CONFIRMED",
+            "payment_mode": "COD",
+            "cod_amount": 399,
+            "address": {"line1": "108, Civil Lines", "city": "Mumbai", "pincode": "400013"},
+            "next_attempt": None,
+            "opted_out": False,
+            "timeline": [
+                {"at": "2026-12-23T15:33:35.921Z", "event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"},
+                {"at": "2026-12-23T15:33:35.999Z", "event": "RTO_CONFIRMED", "detail": "customer_refused"},
+            ],
+        },
+        id="rto-confirmed",
+    ),
+    pytest.param(
+        "opt_out",
+        {},
+        lambda awb: {
+            "awb": awb,
+            "brand": "Wakefit",
+            "status": "NDR",
+            "payment_mode": "COD",
+            "cod_amount": 399,
+            "address": {"line1": "108, Civil Lines", "city": "Mumbai", "pincode": "400013"},
+            "next_attempt": None,
+            "opted_out": True,
+            "timeline": [
+                {"at": "2026-12-23T15:33:36.255Z", "event": "DELIVERY_FAILED", "detail": "CUSTOMER_NOT_REACHABLE"},
+                {"at": "2026-12-23T15:33:36.335Z", "event": "CUSTOMER_OPTED_OUT", "detail": ""},
+            ],
+        },
+        id="opt-out",
+    ),
+]
+
+
+@pytest.mark.parametrize("action,payload,shipment_builder", _REAL_SANDBOX_WRITES)
+async def test_real_sandbox_shapes_reconcile_after_dropped_response(
+    db_session: AsyncSession, action: str, payload: dict, shipment_builder
+):
+    awb = f"DLVREAL_{action.upper()}"
+    ndr_id = f"NDRREAL_{action.upper()}"
+    await _seed_shipment(db_session, awb=awb, ndr_id=ndr_id)
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    seen_keys: list[str] = []
+    get_calls = 0
+    shipment_state = shipment_builder(awb)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal get_calls
+        if request.method == "POST":
+            seen_keys.append(request.headers["Idempotency-Key"])
+            # Server applied the write, but the response is lost on every attempt.
+            raise httpx.ReadTimeout("dropped", request=request)
+        if request.method == "GET" and request.url.path == f"/v1/shipments/{awb}":
+            get_calls += 1
+            return httpx.Response(200, json=shipment_state)
+        return httpx.Response(404)
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+        sleep_fn=fake_sleep,
+        max_retries=1,
+    )
+    async with client:
+        result = await execute_confirmed_action(
+            db_session,
+            client,
+            awb=awb,
+            ndr_id=ndr_id,
+            action=action,
+            payload=payload,
+            api_key="tenant-key-1",
+        )
+
+    assert result is not None
+    assert result.outcome == "reconciled", (action, result)
+    assert result.reconciled is True and result.confirmed is True
+    assert len(seen_keys) == 2 and len(set(seen_keys)) == 1
+    assert seen_keys[0] == result.idempotency_key
+    assert get_calls == 1
+
+    pw = await db_session.get(PendingWrite, result.action_intent_id)
+    assert pw is not None and pw.status == "reconciled"
+    shipment = await db_session.get(Shipment, awb)
+    assert shipment is not None and shipment.last_reconciled_at is not None
+
+
+async def test_real_sandbox_reattempt_reconciliation_rejects_wrong_slot(db_session: AsyncSession):
+    await _seed_shipment(db_session, awb="DLVREAL_BADSLOT", ndr_id="NDRREAL_BADSLOT")
+
+    async def fake_sleep(_: float) -> None:
+        return None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            raise httpx.ReadTimeout("dropped", request=request)
+        return httpx.Response(
+            200,
+            json={
+                "awb": "DLVREAL_BADSLOT",
+                "status": "REATTEMPT_SCHEDULED",
+                "next_attempt": {"date": "2026-12-24", "slot": "evening"},
+                "timeline": [],
+            },
+        )
+
+    client = TMSClient(
+        base_url="https://tms.test",
+        transport=httpx.MockTransport(handler),
+        rate_limiter=PerKeyRateLimiter(max_requests_per_minute=1000),
+        sleep_fn=fake_sleep,
+        max_retries=1,
+    )
+    async with client:
+        res = await execute_confirmed_action(
+            db_session,
+            client,
+            awb="DLVREAL_BADSLOT",
+            ndr_id="NDRREAL_BADSLOT",
+            action="reattempt",
+            payload={"date": "2026-12-24", "slot": "morning", "note": "confirmed"},
+            api_key="tenant-key-1",
+        )
+    assert res is not None
+    assert res.outcome == "escalated"
+    assert res.confirmed is False
 
 
 async def test_two_distinct_confirmed_actions_with_identical_payload_get_distinct_keys(

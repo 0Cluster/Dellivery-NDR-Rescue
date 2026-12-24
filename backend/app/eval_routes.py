@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -105,6 +106,27 @@ async def eval_start_conversation(
             detail="Shipment belongs to a different tenant.",
         )
 
+    existing_conv = (
+        await session.execute(
+            select(Conversation)
+            .where(Conversation.awb == body.awb)
+            .order_by(Conversation.created_at.asc(), Conversation.id.asc())
+            .limit(1)
+        )
+    ).scalars().first()
+    if existing_conv is not None and existing_conv.tms_api_key_enc:
+        try:
+            conv_key = crypto.decrypt(existing_conv.tms_api_key_enc)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=500, detail="Stored tenant key cannot be decrypted."
+            ) from exc
+        if conv_key and key_fingerprint(conv_key) != tenant_ref:
+            raise HTTPException(
+                status_code=409,
+                detail="Conversation belongs to a different tenant.",
+            )
+
     try:
         await ingest_ndr_event(
             session,
@@ -121,6 +143,21 @@ async def eval_start_conversation(
     if shipment is None:
         raise HTTPException(status_code=404, detail=f"Shipment not found after ingest: {body.awb}")
 
+    if shipment.tms_tenant_ref is None:
+        # Webhook-origin shipments have no tenant binding yet; bind atomically on first eval use.
+        await session.execute(
+            update(Shipment)
+            .where(Shipment.awb == body.awb, Shipment.tms_tenant_ref.is_(None))
+            .values(tms_tenant_ref=tenant_ref)
+        )
+        await session.commit()
+        await session.refresh(shipment)
+        if shipment.tms_tenant_ref != tenant_ref:
+            raise HTTPException(
+                status_code=409,
+                detail="Shipment belongs to a different tenant.",
+            )
+
     conv, turn = await get_or_create_conversation(
         session,
         shipment,
@@ -130,7 +167,6 @@ async def eval_start_conversation(
     )
     if turn is None:
         # Duplicate start on existing eval conversation: return existing opener without resending.
-        from sqlalchemy import select
         from app.models import Message
 
         first_msg = (

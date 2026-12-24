@@ -273,3 +273,112 @@ def test_live_tms_verification_checks_fields_events_and_duplicates():
         after={**before, "timeline": before["timeline"] + [{"event": "ADDRESS_UPDATED"}]},
     )
     assert mutated["tms_verified"] is False
+
+
+def test_live_tms_verifier_accepts_prepaid_pending_and_rejects_unpaid():
+    before = {
+        "status": "NDR",
+        "payment_mode": "COD",
+        "payment_link": None,
+        "address": {"line1": "Old", "city": "Mumbai", "pincode": "400013"},
+        "next_attempt": None,
+        "opted_out": False,
+        "timeline": [{"event": "DELIVERY_FAILED"}],
+    }
+    after = {
+        **before,
+        "payment_mode": "PREPAID_PENDING",
+        "payment_link": "https://pay.dellivery.example/DLV1",
+        "timeline": [
+            {"event": "DELIVERY_FAILED"},
+            {"event": "PAYMENT_LINK_SENT"},
+        ],
+    }
+    verified = _verify_live_tms_state(
+        gold={"action": "prepaid"}, before=before, after=after
+    )
+    assert verified["tms_verified"] is True
+    assert verified["tms_checks"]["payment_mode"] is True
+    assert verified["tms_duplicate_effects"] == 0
+
+    unpaid = _verify_live_tms_state(
+        gold={"action": "prepaid"},
+        before=before,
+        after={**before, "timeline": before["timeline"]},
+    )
+    assert unpaid["tms_verified"] is False
+
+
+def test_live_feed_mapper_uses_unique_preseeded_matches_without_sandbox_seeding():
+    import httpx
+
+    from eval.run_eval import _map_live_rows_to_feed
+
+    pages = {
+        1: [
+            {
+                "ndr_id": "N1",
+                "awb": "AWB_TA",
+                "brand": "Plum",
+                "reason_code": "COD_NOT_READY",
+                "customer": {"preferred_language": "ta"},
+                "address": {"city": "Mumbai"},
+            },
+            {
+                "ndr_id": "N2",
+                "awb": "AWB_EN",
+                "brand": "Plum",
+                "reason_code": "COD_NOT_READY",
+                "customer": {"preferred_language": "en"},
+                "address": {"city": "Delhi"},
+            },
+            {
+                "ndr_id": "N3",
+                "awb": "AWB_NULL",
+                "brand": "Plum",
+                "reason_code": "COD_NOT_READY",
+                "customer": {"preferred_language": None},
+                "address": {"city": "Pune"},
+            },
+        ]
+    }
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        page = int(request.url.params.get("page", "1"))
+        return httpx.Response(200, json={"data": pages.get(page, []), "next_page": None})
+
+    rows = [
+        {
+            "id": "r1",
+            "brand": "Plum",
+            "reason_code": "COD_NOT_READY",
+            "language": "ta",
+            "city": "Mumbai",
+        },
+        {
+            "id": "r2",
+            "brand": "Plum",
+            "reason_code": "COD_NOT_READY",
+            "language": "en",
+            "city": "Delhi",
+        },
+        {
+            "id": "r3",
+            "brand": "Plum",
+            "reason_code": "COD_NOT_READY",
+            "language": "hinglish",
+            "city": "Pune",
+        },
+    ]
+    with httpx.Client(
+        base_url="https://tms.test", transport=httpx.MockTransport(handler)
+    ) as client:
+        mapped = _map_live_rows_to_feed(client, {"Authorization": "Bearer k"}, rows)
+
+    assert mapped["r1"]["awb"] == "AWB_TA"
+    assert mapped["r2"]["awb"] == "AWB_EN"
+    assert mapped["r3"]["awb"] == "AWB_NULL"
+    assert len({v["awb"] for v in mapped.values()}) == 3
+    assert seen_paths and all(path == "/v1/ndr" for path in seen_paths)

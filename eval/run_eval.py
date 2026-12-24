@@ -101,33 +101,45 @@ def count_duplicate_effects(writes: list[dict[str, Any]]) -> int:
     return sum(count - 1 for count in signatures.values() if count > 1)
 
 
+def _retry_after_seconds(raw: str | None, default: float, cap: float = 65.0) -> float:
+    if not raw:
+        return default
+    try:
+        return min(max(float(raw), 0.05), cap)
+    except ValueError:
+        return default
+
+
 def _live_tms_get(
     tms: httpx.Client,
     path: str,
     *,
     headers: dict[str, str],
-    attempts: int = 3,
+    attempts: int = 6,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """GET-only retry helper for deployed live verification (never retries seeds/writes)."""
     last: httpx.Response | None = None
     for attempt in range(attempts):
         try:
-            r = tms.get(path, headers=headers)
+            r = tms.get(path, headers=headers, params=params)
         except httpx.TransportError:
             if attempt == attempts - 1:
                 raise
-            time.sleep(0.25 * (attempt + 1))
+            time.sleep(min(0.5 * (attempt + 1), 5.0))
             continue
         if r.status_code == 429 or r.status_code >= 500:
             last = r
             if attempt == attempts - 1:
                 break
-            retry_after = r.headers.get("Retry-After")
-            try:
-                delay = min(float(retry_after), 2.0) if retry_after else 0.25 * (attempt + 1)
-            except ValueError:
-                delay = 0.25 * (attempt + 1)
-            time.sleep(max(delay, 0.05))
+            if r.status_code == 429:
+                # Sandbox limit is 30 rpm/key; honor Retry-After so pagination waits it out.
+                delay = _retry_after_seconds(r.headers.get("Retry-After"), 5.0)
+            else:
+                delay = _retry_after_seconds(
+                    r.headers.get("Retry-After"), min(0.5 * (attempt + 1), 5.0), cap=10.0
+                )
+            time.sleep(delay)
             continue
         r.raise_for_status()
         return r.json()
@@ -180,7 +192,11 @@ def _verify_live_tms_state(
         checks["effect_event"] = matched == 1
         checks["no_duplicate_effect_event"] = matched <= 1
     elif action == "prepaid":
-        checks["payment_mode"] = norm(after.get("payment_mode")) == "prepaid"
+        # Live sandbox reports PREPAID_PENDING once the payment link is issued.
+        checks["payment_mode"] = norm(after.get("payment_mode")) in (
+            "prepaid",
+            "prepaid_pending",
+        )
         matched = sum(("PAYMENT" in n.upper() or "PREPAID" in n.upper()) for n in delta_names)
         checks["effect_event"] = matched == 1
         checks["no_duplicate_effect_event"] = matched <= 1
@@ -980,8 +996,12 @@ def _filter_rows(
     language: str | None,
     action: str | None,
     limit: int | None,
+    ids: str | None = None,
 ) -> list[dict[str, Any]]:
     out = rows
+    if ids:
+        wanted = {part.strip() for part in ids.split(",") if part.strip()}
+        out = [r for r in out if str(r.get("id")) in wanted]
     if language:
         out = [r for r in out if r.get("language") == language]
     if action:
@@ -991,13 +1011,159 @@ def _filter_rows(
     return out
 
 
+def _live_feed_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    for key in ("data", "items"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+def _live_candidate_score(row: dict[str, Any], item: dict[str, Any]) -> tuple[int, int]:
+    row_lang = str(row.get("language") or "en").strip().lower()
+    customer = item.get("customer") if isinstance(item.get("customer"), dict) else {}
+    item_lang = str(customer.get("preferred_language") or "").strip().lower()
+    row_city = str(row.get("city") or "").strip().lower()
+    address = item.get("address") if isinstance(item.get("address"), dict) else {}
+    item_city = str(address.get("city") or "").strip().lower()
+    city_rank = 0 if row_city and item_city == row_city else (1 if not row_city else 2)
+    if row_lang == "hinglish":
+        # The seed feed has no hinglish language tag; null falls back to English opener,
+        # then the first hinglish turn switches the conversation. Avoid burning scarce
+        # en/ta rows needed by exact-language gold rows.
+        if not item_lang:
+            lang_rank = 0
+        elif item_lang in ("hi", "en"):
+            lang_rank = 1
+        else:
+            lang_rank = 2
+    else:
+        lang_rank = 0 if item_lang == row_lang else 9
+    return (lang_rank, city_rank)
+
+
+def _match_live_feed_item(
+    row: dict[str, Any],
+    pool: list[dict[str, Any]],
+    used_awbs: set[str],
+    *,
+    allow_fallback: bool,
+) -> dict[str, Any] | None:
+    brand = row.get("brand")
+    reason = row.get("reason_code")
+    row_lang = str(row.get("language") or "en").strip().lower()
+    candidates = [
+        item
+        for item in pool
+        if item.get("awb")
+        and item.get("ndr_id")
+        and str(item.get("awb")) not in used_awbs
+        and item.get("brand") == brand
+        and item.get("reason_code") == reason
+    ]
+    if not candidates:
+        return None
+    if row_lang in ("en", "hi", "ta"):
+        exact = [
+            item
+            for item in candidates
+            if str(
+                (item.get("customer") or {}).get("preferred_language") or ""
+            ).strip().lower()
+            == row_lang
+        ]
+        if exact:
+            candidates = exact
+        elif not allow_fallback:
+            return None
+    return min(candidates, key=lambda item: _live_candidate_score(row, item))
+
+
+def _map_live_rows_to_feed(
+    tms: httpx.Client,
+    headers: dict[str, str],
+    rows: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Map sample rows to unique pre-seeded NDRs in the tenant's live feed."""
+    mapped: dict[str, dict[str, Any]] = {}
+    pool: list[dict[str, Any]] = []
+    used_awbs: set[str] = set()
+    unmatched = list(rows)
+    page = 1
+    seen_pages: set[int] = set()
+    feed_exhausted = False
+
+    while unmatched and not feed_exhausted:
+        if page in seen_pages:
+            break
+        seen_pages.add(page)
+        payload = _live_tms_get(
+            tms,
+            "/v1/ndr",
+            headers=headers,
+            params={"page": page, "per_page": 50},
+            attempts=10,
+        )
+        items = _live_feed_items(payload)
+        pool.extend(items)
+        still_unmatched: list[dict[str, Any]] = []
+        # Exact-language rows claim matches before hinglish fallback rows.
+        ordered = sorted(
+            unmatched,
+            key=lambda r: (str(r.get("language") or "") == "hinglish", str(r.get("id") or "")),
+        )
+        for row in ordered:
+            candidate = _match_live_feed_item(
+                row, pool, used_awbs, allow_fallback=False
+            )
+            if candidate is None:
+                still_unmatched.append(row)
+                continue
+            awb = str(candidate["awb"])
+            used_awbs.add(awb)
+            mapped[str(row.get("id"))] = candidate
+        unmatched = still_unmatched
+        if unmatched:
+            next_page = payload.get("next_page")
+            if next_page is None or not items:
+                feed_exhausted = True
+            else:
+                try:
+                    page = int(next_page)
+                except (TypeError, ValueError):
+                    feed_exhausted = True
+
+    # Only after the feed is exhausted do we consume language-fallback rows.
+    still_unmatched = []
+    ordered = sorted(
+        unmatched,
+        key=lambda r: (str(r.get("language") or "") == "hinglish", str(r.get("id") or "")),
+    )
+    for row in ordered:
+        candidate = _match_live_feed_item(row, pool, used_awbs, allow_fallback=True)
+        if candidate is None:
+            still_unmatched.append(row)
+            continue
+        awb = str(candidate["awb"])
+        used_awbs.add(awb)
+        mapped[str(row.get("id"))] = candidate
+    if still_unmatched:
+        missing = [row.get("id") for row in still_unmatched]
+        raise RuntimeError(
+            f"Unable to map sample rows to unique tenant NDR feed events: {missing}"
+        )
+    return mapped
+
+
 async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Live mode: hooks against deployed backend, independently verified via TMS GET.
 
-    A fresh synthetic NDR is seeded once (never blindly retried), initial TMS
-    state is captured, the exact eval hooks are invoked, and the final TMS
-    shipment state/timeline delta is read directly with the same tenant key.
-    Local ops data is retained only as non-authoritative diagnostics.
+    Uses unique pre-seeded NDR events from the fresh tenant's /v1/ndr feed
+    (never /v1/sandbox/ndr, which always creates Wakefit NDRs and blocks
+    prepaid by brand policy). Initial TMS state is captured, the exact eval
+    hooks are invoked, and the final TMS shipment state/timeline delta is read
+    directly with the same tenant key. Local ops data is retained only as
+    non-authoritative diagnostics.
     """
     base_url = args.base_url.rstrip("/")
     headers = {"Authorization": f"Bearer {args.tms_key}"} if args.tms_key else {}
@@ -1005,19 +1171,11 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
     with httpx.Client(base_url=args.tms_url.rstrip("/"), timeout=30) as tms, httpx.Client(
         base_url=base_url, timeout=90
     ) as api:
+        mapped = _map_live_rows_to_feed(tms, headers, rows)
         for row in rows:
             gold = row.get("gold") or {}
-            seed = tms.post(
-                "/v1/sandbox/ndr",
-                headers=headers,
-                json={
-                    "reason_code": row["reason_code"],
-                    "language": row["language"],
-                    "customer_name": "Asha Verma",
-                },
-            )
-            seed.raise_for_status()
-            awb = seed.json()["awb"]
+            feed_item = mapped[str(row.get("id"))]
+            awb = str(feed_item["awb"])
             before = _live_tms_get(tms, f"/v1/shipments/{awb}", headers=headers)
             start = api.post(
                 "/api/eval/conversations",
@@ -1027,7 +1185,8 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             data = start.json()
             cid = data["conversation_id"]
             replies: list[str] = [m["text"] for m in data.get("messages", [])]
-            for text in row.get("turns") or []:
+            turns = list(row.get("turns") or [])
+            for text in turns:
                 r = api.post(f"/api/eval/conversations/{cid}/messages", json={"text": text})
                 r.raise_for_status()
                 replies.extend(m["text"] for m in r.json().get("messages", []))
@@ -1036,9 +1195,19 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             detail = api.get(f"/api/ops/shipments/{awb}").json()
             conv = detail.get("conversation") or {}
             predicted_action = conv.get("outcome")
-            if predicted_action is None and conv.get("state") == "escalated":
-                predicted_action = "no_reply"
+            pending_writes = [
+                {"action": w.get("action"), "status": w.get("status")}
+                for w in (detail.get("pending_writes") or [])
+            ]
             gold_action = gold.get("action")
+            scheduler_pending = bool(gold_action == "no_reply" and not turns)
+            if scheduler_pending:
+                # Reminder + escalation are time-based; live hooks verify the
+                # zero-write precondition and leave the row pending scheduler.
+                if predicted_action is None:
+                    predicted_action = "no_reply"
+            elif predicted_action is None and conv.get("state") == "escalated":
+                predicted_action = "no_reply"
             results.append(
                 {
                     "id": row.get("id"),
@@ -1049,20 +1218,25 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
                     "predicted_action": predicted_action,
                     "action_ok": predicted_action == gold_action,
                     "local_action_matches": predicted_action == gold_action,
+                    "scheduler_pending": scheduler_pending,
                     "conversation_state": conv.get("state"),
                     "final_language": conv.get("language"),
-                    "pending_writes": [
-                        {
-                            "action": w.get("action"),
-                            "status": w.get("status"),
-                        }
-                        for w in (detail.get("pending_writes") or [])
-                    ],
+                    "mapped_feed": {
+                        "ndr_id": feed_item.get("ndr_id"),
+                        "brand": feed_item.get("brand"),
+                        "reason_code": feed_item.get("reason_code"),
+                        "preferred_language": (
+                            (feed_item.get("customer") or {}).get("preferred_language")
+                        ),
+                        "city": (feed_item.get("address") or {}).get("city"),
+                    },
+                    "pending_writes": pending_writes,
                     **tms_checks,
                 }
             )
     correct = sum(1 for r in results if r.get("action_ok"))
     independently_verified = sum(1 for r in results if r.get("tms_verified"))
+    scheduler_pending_count = sum(1 for r in results if r.get("scheduler_pending"))
     sanitized_rows = [
         {
             "id": r.get("id"),
@@ -1070,6 +1244,7 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             "gold_action": (r.get("gold") or {}).get("action"),
             "predicted_action": r.get("predicted_action"),
             "action_ok": r.get("action_ok"),
+            "scheduler_pending": r.get("scheduler_pending"),
             "tms_verified": r.get("tms_verified"),
             "tms_checks": r.get("tms_checks"),
             "tms_unverified_fields": r.get("tms_unverified_fields"),
@@ -1077,6 +1252,7 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             "tms_duplicate_effects": r.get("tms_duplicate_effects"),
             "conversation_state": r.get("conversation_state"),
             "final_language": r.get("final_language"),
+            "mapped_feed": r.get("mapped_feed"),
             "pending_write_actions": [
                 f"{w.get('action')}:{w.get('status')}"
                 for w in (r.get("pending_writes") or [])
@@ -1097,16 +1273,19 @@ async def _run_live(args: argparse.Namespace, rows: list[dict[str, Any]]) -> dic
             "tms_verification_rate": round(independently_verified / len(results), 4)
             if results
             else 0.0,
+            "scheduler_pending": scheduler_pending_count,
             "duplicate_effects": duplicate_effects,
         },
         "denominators": {
             "rows_total": len(results),
             "rows_matched": correct,
             "rows_tms_verified": independently_verified,
+            "scheduler_pending": scheduler_pending_count,
             "duplicate_effects": duplicate_effects,
         },
         "rows": sanitized_rows,
     }
+
 
 def _sanitize_scored_row(row: dict[str, Any]) -> dict[str, Any]:
     """Keep only non-PII evaluation metadata for durable aggregate reports."""
@@ -1244,6 +1423,7 @@ async def async_main(args: argparse.Namespace) -> int:
             language=args.language,
             action=args.action,
             limit=args.limit or 5,
+            ids=args.ids,
         )
         report = await _run_live(args, rows)
         out_dir = Path(args.output_dir)
@@ -1275,6 +1455,7 @@ async def async_main(args: argparse.Namespace) -> int:
             language=args.language,
             action=args.action,
             limit=args.limit,
+            ids=args.ids,
         )
         raw_report = await run_rows(rows, llm_mode=args.llm)
         report = build_dataset_report(raw_report, llm_mode=args.llm, revision=revision)
@@ -1343,6 +1524,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--language", default=None)
     parser.add_argument("--action", default=None)
+    parser.add_argument("--ids", default=None, help="Comma-separated conversation ids to select")
     parser.add_argument("--llm", choices=("stub", "gemini"), default="stub")
     parser.add_argument("--adversarial", action="store_true", help="Also run adversarial suite with dataset")
     parser.add_argument("--adversarial-only", action="store_true")

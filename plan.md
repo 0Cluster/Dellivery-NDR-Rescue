@@ -600,3 +600,30 @@ Baseline commit reviewed: `237a53501ba3317e330677c8e0283568768a8d8a`.
 - [x] Live verification on deployed Railway URL: `/health` and `/api/ops/diagnostics` report `gemini-3.5-flash-lite` + `configured=true`; fresh-tenant hook run (`gemini35-verify-6b554757`, AWB `DLVSBCFC4EB2`) returned a masked-context reply and increased `actual_pilot_llm_cost_inr` from `₹0.6751` to `₹0.6986` (Δ `₹0.0235`).
 - [x] Public repo secret/history scan re-verified after the model switch; no `.env` or key patterns tracked; original 300-row gold pack untouched.
 - [x] Commits pushed to public `main` with normal dates on 2026-12-21, 2026-12-22 and 2026-12-23 (no history rewriting).
+
+---
+
+## 12. Final Plan — 300-Row Pack & Real-Sandbox Hardening (2026-12-24)
+
+### Pack & sandbox audit
+- [x] Audited `ndr_events.jsonl`: 2,000 unique-phone NDR events, 10 brands, 5 reason codes, 790 pincodes, 10 cities, COD only.
+- [x] Audited `sample_conversations.jsonl`: 300 rows (reattempt 97, address_update 55, prepaid 31, rto 26, no_reply 21, close_politely 20, redirect 18, no_promise 17, opt_out 15; EN 94 / Hinglish 88 / HI 69 / TA 49; 11 five-digit `must_reject_pincode` recovery rows; 21 empty-turn rows).
+- [x] Confirmed all 9 gold 6-digit pincodes are serviceable in the live sandbox and sufficient matching pre-seeded NDRs exist for all 300 sample rows (unique AWB/phone per run).
+- [x] Identified real sandbox GET shapes that differ from test fixtures: reattempt uses `next_attempt: {date, slot}`, prepaid returns `payment_mode: "PREPAID_PENDING"` + `payment_link`, timeline events omit `idempotency_key`, and duplicate `Idempotency-Key` replay returns `200`.
+
+### Phase 1 — P0 reconciliation fixes
+- [ ] Fix `_matches_intended_action` in `backend/app/write_executor.py`: support `next_attempt` for reattempt and accept `PREPAID_PENDING`/`prepaid` for payment-mode reconciliation (strict matching retained for address/RTO/opt-out).
+- [ ] Fix `_verify_live_tms_state` in `eval/run_eval.py` to accept `PREPAID_PENDING` as verified prepaid.
+- [ ] Add regression tests using exact real-sandbox response shapes for all five writes + eval-hook-level dropped-response tests for reattempt/prepaid (same key reused, one effect, `reconciled`, no replacement action).
+- [ ] Optional tenant hardening: bind `tms_tenant_ref` when eval reuses an unowned shipment; reject cross-tenant existing conversation/AWB reuse with `409`; add tests.
+
+### Phase 2 — Live harness alignment
+- [ ] Update `eval/run_eval.py --live` to use pre-seeded tenant NDR events matched by `brand + reason_code` (language/city preference), unique AWB/phone per row, and never `/v1/sandbox/ndr` (always Wakefit, which blocks prepaid by brand policy).
+- [ ] Treat deferred scheduler outcomes (`no_reply`) as pending-scheduler with zero TMS writes rather than immediate action failures.
+
+### Phase 3 — Verification
+- [ ] Run backend pytest (existing + new) and offline full pack (`300/300`, adversarial `77/77`, safety `0/0/0`, duplicate effects `0`).
+- [ ] Run forced lost-response reconciliation locally against the live sandbox for reattempt and prepaid using real GET payloads.
+- [ ] Run deployed live subset covering all 9 actions and all 4 languages on a fresh tenant key; avoid live STOP poisoning shared seeded phones or use isolated synthetic phone; document subset vs full 300 clearly.
+- [ ] Push, wait for CI, verify Railway/Vercel deploy, `/health` (`gemini-3.5-flash-lite`, eval hooks enabled), diagnostics, and no stuck writes.
+- [ ] Update README/docs with final evidence and limitations; keep gold pack untouched.

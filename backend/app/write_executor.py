@@ -111,13 +111,24 @@ def _matches_intended_action(
             if isinstance(shipment_obj.get("reattempt"), dict)
             else {}
         )
+        next_attempt_obj = (
+            shipment_obj.get("next_attempt")
+            if isinstance(shipment_obj.get("next_attempt"), dict)
+            else (
+                shipment_data.get("next_attempt")
+                if isinstance(shipment_data.get("next_attempt"), dict)
+                else {}
+            )
+        )
         cand_date = _norm(
-            reattempt_obj.get("date")
+            next_attempt_obj.get("date")
+            or reattempt_obj.get("date")
             or shipment_obj.get("reattempt_date")
             or shipment_obj.get("scheduled_date")
         )
         cand_slot = _norm(
-            reattempt_obj.get("slot")
+            next_attempt_obj.get("slot")
+            or reattempt_obj.get("slot")
             or shipment_obj.get("reattempt_slot")
             or shipment_obj.get("scheduled_slot")
         )
@@ -145,7 +156,12 @@ def _matches_intended_action(
 
     if action == "payment_mode":
         target_mode = _norm(payload.get("mode") or "prepaid")
-        return _norm(shipment_obj.get("payment_mode")) == target_mode
+        actual_mode = _norm(shipment_obj.get("payment_mode"))
+        if target_mode == "prepaid":
+            # Live TMS reports PREPAID_PENDING after the payment link is issued;
+            # test fixtures/older states may report plain PREPAID.
+            return actual_mode in ("prepaid", "prepaid_pending")
+        return actual_mode == target_mode
 
     if action == "rto":
         return "rto" in status or status in ("returned", "return_to_origin", "rto_confirmed")
