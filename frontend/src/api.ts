@@ -66,7 +66,7 @@ export const api = {
   ): Promise<ShipmentListResponse> {
     const params = new URLSearchParams();
     if (filters.reason_code) params.set("reason_code", filters.reason_code);
-    if (filters.status) params.set("status", filters.status);
+    if (filters.status) params.set("conversation_state", filters.status);
     if (filters.brand) params.set("brand", filters.brand);
     if (filters.language) params.set("language", filters.language);
     if (filters.escalated === "true" || filters.escalated === "false") {

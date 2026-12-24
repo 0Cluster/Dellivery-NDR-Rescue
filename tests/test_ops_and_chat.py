@@ -450,11 +450,22 @@ async def test_ops_status_filter_matches_visible_conversation_state(
             "closed_politely": ["S_CLOSED"],
         }
         for status, awbs in expected.items():
-            res = (await client.get(f"/api/ops/shipments?status={status}")).json()
+            res = (
+                await client.get(f"/api/ops/shipments?conversation_state={status}")
+            ).json()
             assert res["total_matching"] == 1
             assert res["count"] == 1
             assert [item["awb"] for item in res["items"]] == awbs
             assert res["items"][0]["conversation_state"] == status
+
+        # Legacy status filter still targets raw TMS shipment.status for old clients
+        # and also accepts conversation-only states from recently cached bundles.
+        legacy = (await client.get("/api/ops/shipments?status=open")).json()
+        assert legacy["total_matching"] == len(rows)
+        assert legacy["count"] == len(rows)
+        cached = (await client.get("/api/ops/shipments?status=escalated")).json()
+        assert cached["total_matching"] == 1
+        assert cached["items"][0]["awb"] == "S_ESC"
 
 
 async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_zero(

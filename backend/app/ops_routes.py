@@ -487,6 +487,7 @@ async def ops_metrics(session: AsyncSession = Depends(get_db_session)) -> dict[s
 async def list_shipments(
     reason_code: str | None = Query(default=None),
     status: str | None = Query(default=None),
+    conversation_state: str | None = Query(default=None),
     brand: str | None = Query(default=None),
     language: str | None = Query(default=None),
     escalated: bool | None = Query(default=None),
@@ -527,7 +528,14 @@ async def list_shipments(
         if status == "uncontacted":
             stmt = stmt.where(Conversation.id.is_(None))
         else:
-            stmt = stmt.where(Conversation.state == status)
+            # Backward-compatible legacy filter: old clients used shipment status,
+            # recent cached clients used conversation state; accept either.
+            stmt = stmt.where(or_(Conversation.state == status, Shipment.status == status))
+    if conversation_state:
+        if conversation_state == "uncontacted":
+            stmt = stmt.where(Conversation.id.is_(None))
+        else:
+            stmt = stmt.where(Conversation.state == conversation_state)
     if brand:
         stmt = stmt.where(Shipment.brand == brand)
     if opted_out is not None:
