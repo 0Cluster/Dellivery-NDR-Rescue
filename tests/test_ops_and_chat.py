@@ -535,6 +535,65 @@ async def test_ops_close_politely_filter_and_resolve_state(db_session: AsyncSess
             assert {item["awb"] for item in res["items"]} == {"S_CP_OLD", "S_CP_NEW"}
 
 
+async def test_ops_no_reply_filter_matches_outcome(db_session: AsyncSession):
+    shipments = [
+        Shipment(
+            awb=awb,
+            ndr_id=f"NDR-{awb}",
+            brand="Snitch",
+            reason_code="CUSTOMER_NOT_REACHABLE",
+            cod_amount=500,
+            preferred_language="en",
+            address_json={"city": "Mumbai"},
+            status="open",
+        )
+        for awb in ("S_NR_ESC", "S_NR_RES", "S_OTHER")
+    ]
+    conversations = [
+        Conversation(
+            id="conv-nr-esc",
+            awb="S_NR_ESC",
+            state="escalated",
+            outcome="no_reply",
+            language="en",
+        ),
+        Conversation(
+            id="conv-nr-res",
+            awb="S_NR_RES",
+            state="resolved",
+            outcome="no_reply",
+            language="en",
+        ),
+        Conversation(
+            id="conv-other",
+            awb="S_OTHER",
+            state="resolved",
+            outcome="ops_resolved",
+            language="en",
+        ),
+    ]
+    db_session.add_all(shipments + conversations)
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-no-reply"
+    ) as client:
+        for path in (
+            "/api/ops/shipments?conversation_state=no_reply",
+            "/api/ops/shipments?status=no_reply",
+        ):
+            res = (await client.get(path)).json()
+            assert res["total_matching"] == 2
+            assert {item["awb"] for item in res["items"]} == {"S_NR_ESC", "S_NR_RES"}
+            assert all(item["outcome"] == "no_reply" for item in res["items"])
+
+
 async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_zero(
     db_session: AsyncSession,
 ):

@@ -440,6 +440,7 @@ export default function OpsPage() {
                   <option value="escalated">Escalated</option>
                   <option value="opted_out">Opted Out</option>
                   <option value="closed_politely">Close Politely</option>
+                  <option value="no_reply">No Reply</option>
                 </select>
 
                 <button
@@ -765,6 +766,7 @@ export default function OpsPage() {
                   <option value="escalated">Escalated</option>
                   <option value="opted_out">Opted Out</option>
                   <option value="closed_politely">Close Politely</option>
+                  <option value="no_reply">No Reply</option>
                 </select>
               </label>
             </div>

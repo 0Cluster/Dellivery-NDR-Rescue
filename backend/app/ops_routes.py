@@ -537,6 +537,10 @@ async def list_shipments(
                     Shipment.status == status,
                 )
             )
+        elif status == "no_reply":
+            stmt = stmt.where(
+                or_(Conversation.outcome == "no_reply", Shipment.status == status)
+            )
         else:
             # Backward-compatible legacy filter: old clients used shipment status,
             # recent cached clients used conversation state; accept either.
@@ -551,6 +555,8 @@ async def list_shipments(
                     Conversation.outcome == "close_politely",
                 )
             )
+        elif conversation_state == "no_reply":
+            stmt = stmt.where(Conversation.outcome == "no_reply")
         else:
             stmt = stmt.where(Conversation.state == conversation_state)
     if brand:
