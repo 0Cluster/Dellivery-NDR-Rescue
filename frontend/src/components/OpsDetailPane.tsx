@@ -474,7 +474,7 @@ export default function OpsDetailPane({
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <h2 className="font-mono text-sm font-bold text-slate-900">{shipment.awb}</h2>
               <span className="text-xs font-medium text-slate-600">{shipment.brand}</span>
-              <StatusBadge value={shipment.status} />
+              <StatusBadge value={conversation?.state ?? shipment.status} />
               {conversation && <LanguageBadge lang={conversation.language} />}
               {conversation?.outcome && <OutcomeTag outcome={conversation.outcome} />}
               {optedOut && (
@@ -503,6 +503,9 @@ export default function OpsDetailPane({
               <span>Reason: <strong className="font-medium text-slate-700">{humanizeCode(shipment.reason_code)}</strong></span>
               <span>COD: <strong className="font-medium text-slate-700">{formatCurrencyINR(shipment.cod_amount)}</strong></span>
               <span>Attempt #{shipment.attempt_no ?? 1}</span>
+              {conversation && shipment.status && (
+                <span>TMS: <strong className="font-medium text-slate-700">{humanizeCode(shipment.status)}</strong></span>
+              )}
             </div>
             {addr && (addr.line1 || addr.city || addr.pincode) && (
               <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:truncate">
