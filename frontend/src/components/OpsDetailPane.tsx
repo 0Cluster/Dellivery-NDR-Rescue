@@ -503,7 +503,6 @@ export default function OpsDetailPane({
               <span>Reason: <strong className="font-medium text-slate-700">{humanizeCode(shipment.reason_code)}</strong></span>
               <span>COD: <strong className="font-medium text-slate-700">{formatCurrencyINR(shipment.cod_amount)}</strong></span>
               <span>Attempt #{shipment.attempt_no ?? 1}</span>
-              {shipment.phone_ref && <span className="font-mono">{shipment.phone_ref}</span>}
             </div>
             {addr && (addr.line1 || addr.city || addr.pincode) && (
               <p className="mt-1 line-clamp-2 text-[11px] text-slate-500 sm:truncate">
