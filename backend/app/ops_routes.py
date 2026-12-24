@@ -527,6 +527,16 @@ async def list_shipments(
     if status:
         if status == "uncontacted":
             stmt = stmt.where(Conversation.id.is_(None))
+        elif status == "closed_politely":
+            # Backward-compatible legacy filter: accept both the conversation
+            # state and the outcome used when a conversation was closed politely.
+            stmt = stmt.where(
+                or_(
+                    Conversation.state == "closed_politely",
+                    Conversation.outcome == "close_politely",
+                    Shipment.status == status,
+                )
+            )
         else:
             # Backward-compatible legacy filter: old clients used shipment status,
             # recent cached clients used conversation state; accept either.
@@ -534,6 +544,13 @@ async def list_shipments(
     if conversation_state:
         if conversation_state == "uncontacted":
             stmt = stmt.where(Conversation.id.is_(None))
+        elif conversation_state == "closed_politely":
+            stmt = stmt.where(
+                or_(
+                    Conversation.state == "closed_politely",
+                    Conversation.outcome == "close_politely",
+                )
+            )
         else:
             stmt = stmt.where(Conversation.state == conversation_state)
     if brand:
@@ -907,7 +924,7 @@ async def resolve_conversation(
                 ),
             )
 
-    conv.state = "resolved"
+    conv.state = "closed_politely" if requested_outcome == "close_politely" else "resolved"
     conv.outcome = requested_outcome
     conv.resolved_at = utcnow()
     conv.updated_at = utcnow()

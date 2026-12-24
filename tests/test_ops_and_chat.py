@@ -468,6 +468,73 @@ async def test_ops_status_filter_matches_visible_conversation_state(
         assert cached["items"][0]["awb"] == "S_ESC"
 
 
+async def test_ops_close_politely_filter_and_resolve_state(db_session: AsyncSession):
+    old_shipment = Shipment(
+        awb="S_CP_OLD",
+        ndr_id="NDR-CP-OLD",
+        brand="Snitch",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=500,
+        preferred_language="en",
+        address_json={"city": "Mumbai"},
+        status="open",
+    )
+    new_shipment = Shipment(
+        awb="S_CP_NEW",
+        ndr_id="NDR-CP-NEW",
+        brand="Snitch",
+        reason_code="CUSTOMER_NOT_REACHABLE",
+        cod_amount=500,
+        preferred_language="en",
+        address_json={"city": "Mumbai"},
+        status="open",
+    )
+    db_session.add_all(
+        [
+            old_shipment,
+            new_shipment,
+            Conversation(
+                id="conv-cp-old",
+                awb="S_CP_OLD",
+                state="resolved",
+                outcome="close_politely",
+                language="en",
+            ),
+            Conversation(
+                id="conv-cp-new",
+                awb="S_CP_NEW",
+                state="open",
+                language="en",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-close-politely"
+    ) as client:
+        resolved = await client.post(
+            "/api/ops/conversations/conv-cp-new/resolve",
+            json={"outcome": "close_politely"},
+        )
+        assert resolved.status_code == 200
+        assert resolved.json()["state"] == "closed_politely"
+
+        for path in (
+            "/api/ops/shipments?conversation_state=closed_politely",
+            "/api/ops/shipments?status=closed_politely",
+        ):
+            res = (await client.get(path)).json()
+            assert res["total_matching"] == 2
+            assert {item["awb"] for item in res["items"]} == {"S_CP_OLD", "S_CP_NEW"}
+
+
 async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_zero(
     db_session: AsyncSession,
 ):
