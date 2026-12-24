@@ -524,7 +524,10 @@ async def list_shipments(
     if reason_code:
         stmt = stmt.where(Shipment.reason_code == reason_code)
     if status:
-        stmt = stmt.where(Shipment.status == status)
+        if status == "uncontacted":
+            stmt = stmt.where(Conversation.id.is_(None))
+        else:
+            stmt = stmt.where(Conversation.state == status)
     if brand:
         stmt = stmt.where(Shipment.brand == brand)
     if opted_out is not None:

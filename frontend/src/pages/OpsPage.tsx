@@ -431,12 +431,15 @@ export default function OpsPage() {
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none"
                 >
                   <option value="">All Statuses</option>
+                  <option value="uncontacted">Uncontacted</option>
                   <option value="open">Open</option>
-                  <option value="reattempt_scheduled">Re-attempt Scheduled</option>
-                  <option value="address_updated">Address Updated</option>
-                  <option value="prepaid_requested">Prepaid</option>
-                  <option value="rto_confirmed">RTO Confirmed</option>
+                  <option value="confirming">Confirming</option>
+                  <option value="collecting_address">Collecting Address</option>
+                  <option value="executing">Executing</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="escalated">Escalated</option>
                   <option value="opted_out">Opted Out</option>
+                  <option value="closed_politely">Closed Politely</option>
                 </select>
 
                 <button
@@ -753,12 +756,15 @@ export default function OpsPage() {
                   className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-base text-slate-700 outline-none focus:border-teal-500"
                 >
                   <option value="">All</option>
+                  <option value="uncontacted">Uncontacted</option>
                   <option value="open">Open</option>
-                  <option value="reattempt_scheduled">Re-attempt</option>
-                  <option value="address_updated">Address Updated</option>
-                  <option value="prepaid_requested">Prepaid</option>
-                  <option value="rto_confirmed">RTO Confirmed</option>
+                  <option value="confirming">Confirming</option>
+                  <option value="collecting_address">Collecting Address</option>
+                  <option value="executing">Executing</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="escalated">Escalated</option>
                   <option value="opted_out">Opted Out</option>
+                  <option value="closed_politely">Closed Politely</option>
                 </select>
               </label>
             </div>

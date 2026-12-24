@@ -391,6 +391,72 @@ async def test_r24_sql_filters_and_cursor_pagination_find_item_201(db_session: A
         assert "BULK_TA_ESC" in seen
 
 
+async def test_ops_status_filter_matches_visible_conversation_state(
+    db_session: AsyncSession,
+):
+    rows: list[tuple[str, str | None]] = [
+        ("S_UNCONTACTED", None),
+        ("S_OPEN", "open"),
+        ("S_ESC", "escalated"),
+        ("S_RESOLVED", "resolved"),
+        ("S_OPTED", "opted_out"),
+        ("S_CLOSED", "closed_politely"),
+    ]
+    shipments: list[Shipment] = []
+    conversations: list[Conversation] = []
+    for idx, (awb, conv_state) in enumerate(rows):
+        shipments.append(
+            Shipment(
+                awb=awb,
+                ndr_id=f"NDR-{awb}",
+                brand="Snitch",
+                reason_code="CUSTOMER_NOT_REACHABLE",
+                cod_amount=500,
+                preferred_language="en",
+                address_json={"city": "Mumbai"},
+                # Deliberately keep raw TMS status "open" on every row so the
+                # filter proves it uses the visible conversation state.
+                status="open",
+            )
+        )
+        if conv_state:
+            conversations.append(
+                Conversation(
+                    id=f"conv-{idx}",
+                    awb=awb,
+                    state=conv_state,
+                    language="en",
+                    outcome="no_reply" if conv_state == "escalated" else None,
+                )
+            )
+    db_session.add_all(shipments + conversations)
+    await db_session.commit()
+
+    app = create_app()
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = override_db
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://ops-status-filter"
+    ) as client:
+        expected = {
+            "uncontacted": ["S_UNCONTACTED"],
+            "open": ["S_OPEN"],
+            "escalated": ["S_ESC"],
+            "resolved": ["S_RESOLVED"],
+            "opted_out": ["S_OPTED"],
+            "closed_politely": ["S_CLOSED"],
+        }
+        for status, awbs in expected.items():
+            res = (await client.get(f"/api/ops/shipments?status={status}")).json()
+            assert res["total_matching"] == 1
+            assert res["count"] == 1
+            assert [item["awb"] for item in res["items"]] == awbs
+            assert res["items"][0]["conversation_state"] == status
+
+
 async def test_r25_manual_outcome_without_tms_write_rejected_and_metrics_stay_zero(
     db_session: AsyncSession,
 ):
