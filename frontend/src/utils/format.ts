@@ -94,7 +94,7 @@ export function formatEventLabel(eventType: string): string {
     tms_write_escalated: "TMS Write Escalated",
     tms_write_failed: "TMS Write Failed",
     opt_out_executed: "Permanent STOP Executed",
-    abuse_closed: "Closed Politely (Abuse)",
+    abuse_closed: "Close Politely (Abuse)",
     pincode_serviceability_checked: "Pincode Serviceability Checked",
     pincode_city_mismatch: "Pincode / City Mismatch Warning",
     action_blocked_by_brand_config: "Action Blocked (Brand Config)",

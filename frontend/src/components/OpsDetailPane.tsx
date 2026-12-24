@@ -729,7 +729,7 @@ export default function OpsDetailPane({
                     className="rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-700 outline-none"
                   >
                     <option value="ops_resolved">Ops Resolved (Admin)</option>
-                    <option value="close_politely">Closed Politely</option>
+                    <option value="close_politely">Close Politely</option>
                     <option value="no_reply">No Reply</option>
                   </select>
                   <button
@@ -1471,7 +1471,7 @@ export default function OpsDetailPane({
                   className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-base text-slate-700 outline-none focus:border-emerald-500"
                 >
                   <option value="ops_resolved">Ops Resolved (Admin)</option>
-                  <option value="close_politely">Closed Politely</option>
+                  <option value="close_politely">Close Politely</option>
                   <option value="no_reply">No Reply</option>
                 </select>
               </label>
