@@ -1418,11 +1418,12 @@ async def async_main(args: argparse.Namespace) -> int:
         if not args.tms_key or not args.base_url:
             print("--live requires --tms-key <fresh tenant key> and --base-url <deployed url>", file=sys.stderr)
             return 2
+        live_limit = args.limit if args.limit is not None else (None if args.ids else 5)
         rows = _filter_rows(
             load_sample_conversations(Path(args.data_dir)),
             language=args.language,
             action=args.action,
-            limit=args.limit or 5,
+            limit=live_limit,
             ids=args.ids,
         )
         report = await _run_live(args, rows)

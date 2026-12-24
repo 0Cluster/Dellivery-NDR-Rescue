@@ -817,6 +817,7 @@ async def handle_customer_message(
             render_msg(lang, "no_promise"),
             lang=lang,
         )
+        conversation.outcome = "no_promise"
         await session.commit()
         return TurnResult(
             conversation_id=conversation.id,
@@ -926,6 +927,7 @@ async def handle_customer_message(
         sent = await _emit_agent_message(
             session, conversation, shipment, render_msg(lang, "no_promise"), lang=lang
         )
+        conversation.outcome = "no_promise"
         await session.commit()
         return TurnResult(
             conversation_id=conversation.id,
@@ -937,6 +939,7 @@ async def handle_customer_message(
         sent = await _emit_agent_message(
             session, conversation, shipment, render_msg(lang, "redirect"), lang=lang
         )
+        conversation.outcome = "redirect"
         await session.commit()
         return TurnResult(
             conversation_id=conversation.id,

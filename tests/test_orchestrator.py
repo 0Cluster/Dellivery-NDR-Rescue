@@ -769,3 +769,45 @@ async def test_r28_llm_unavailable_falls_back_without_speculative_write(
     assert res.state in ("open", "confirming", "collecting_address")
     assert res.write_result is None
     assert (await db_session.execute(select(PendingWrite))).scalars().all() == []
+
+
+async def test_no_promise_and_redirect_persist_outcome_for_ops_and_eval(
+    db_session: AsyncSession, crypto_box: CryptoBox
+):
+    shipment = _make_shipment("DLV_OUTCOME", "NDR_OUTCOME", crypto=crypto_box)
+    db_session.add(shipment)
+    await db_session.commit()
+    start = await start_conversation(db_session, shipment, tms_api_key="k1", crypto=crypto_box)
+    conv = await db_session.get(Conversation, start.conversation_id)
+    assert conv is not None
+
+    async with _ok_tms() as tms:
+        no_promise = await handle_customer_message(
+            db_session,
+            conv,
+            shipment,
+            "Pehle refund do phir lunga",
+            tms_client=tms,
+            api_key="k1",
+            crypto=crypto_box,
+        )
+    assert no_promise.outcome == "no_promise"
+    await db_session.refresh(conv)
+    assert conv.outcome == "no_promise"
+
+    llm = RecordingMockLLM(LLMDecision(intent="off_topic", language="en"))
+    async with _ok_tms() as tms:
+        redirect = await handle_customer_message(
+            db_session,
+            conv,
+            shipment,
+            "What is the cricket score?",
+            tms_client=tms,
+            api_key="k1",
+            llm_client=llm,
+            crypto=crypto_box,
+        )
+    assert redirect.outcome == "redirect"
+    await db_session.refresh(conv)
+    assert conv.outcome == "redirect"
+    assert (await db_session.execute(select(PendingWrite))).scalars().all() == []
