@@ -223,7 +223,7 @@ erDiagram
         string id PK
         string action_intent_id UK
         string idempotency_key UK
-        string awb FK_UK
+        string awb FK
         string conversation_id
         string provider
         string provider_call_id
