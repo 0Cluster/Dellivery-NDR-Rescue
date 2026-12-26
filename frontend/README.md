@@ -17,7 +17,8 @@ npm run dev        # http://localhost:5173 (proxies /api and /health to :8000)
 
 ```bash
 npm run typecheck
-npm run build      # outputs to dist/
+npm run build            # outputs to dist/ (CI verifies parity with backend/app/static)
+npm run build:railway    # outputs directly to ../backend/app/static for the single Railway service
 ```
 
-Set `VITE_API_BASE_URL` in production (Vercel) to the deployed Railway backend URL.
+Production is served same-origin by FastAPI on Railway, so leave `VITE_API_BASE_URL` empty (the default). Set it only when deploying the frontend separately from the API.

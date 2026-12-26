@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:railway": "tsc -b && vite build --outDir ../backend/app/static --emptyOutDir",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --port 4173"
   },

@@ -8,9 +8,11 @@ Built for **India AI Open Round 2 — FDE Build**. See [ARCHITECTURE.md](ARCHITE
 
 ## Live URLs
 
-- **Ops Console (`/ops`):** `https://dellivery-ndr-rescue-orcin.vercel.app/ops`
-- **Customer Web Chat (`/chat/:awb`):** `https://dellivery-ndr-rescue-orcin.vercel.app/chat/<AWB>`
+- **Ops Console (`/ops`):** `https://dellivery-ndr-rescue-production.up.railway.app/ops`
+- **Customer Web Chat (`/chat/:awb`):** `https://dellivery-ndr-rescue-production.up.railway.app/chat/<AWB>`
 - **Backend API (`/health`):** `https://dellivery-ndr-rescue-production.up.railway.app/health`
+
+The React UI and FastAPI API are served from one Railway origin: FastAPI handles `/api/*`, `/health`, `/webhooks/*` and `/docs`, and serves the built SPA (`/`, `/ops`, `/chat/:awb`) with history fallback so refresh/incognito navigation works on the same domain.
 
 ---
 
@@ -21,7 +23,7 @@ Built for **India AI Open Round 2 — FDE Build**. See [ARCHITECTURE.md](ARCHITE
 - **Ops Console (`/ops`):** open the live URL directly in an incognito window. There is no username/password gate; the console polls the deployed backend.
 - **Customer Web Chat (`/chat/:awb`):** open the URL with any seeded shipment AWB, for example `/chat/DLV4329101999` (or seed a fresh NDR via the TMS sandbox / eval hook).
 - **Evaluator access:** call the exact `/api/eval/*` hooks with `ENABLE_EVAL_HOOKS=true`. Every `POST /api/eval/conversations` request must pass the evaluator's own sandbox `tms_api_key`; the backend never substitutes a global env key.
-- **Secrets:** `GEMINI_API_KEY`, TMS keys, `DATABASE_URL`, `PHONE_HMAC_PEPPER`, and `DATA_ENCRYPTION_KEY` live only in `.env` locally and Railway/Vercel environment variables — never in the repo, browser bundle, or logs.
+- **Secrets:** `GEMINI_API_KEY`, TMS keys, `DATABASE_URL`, `PHONE_HMAC_PEPPER`, and `DATA_ENCRYPTION_KEY` live only in `.env` locally and Railway environment variables — never in the repo, browser bundle, or logs.
 
 ---
 
@@ -151,7 +153,7 @@ Adversarial coverage includes 77 distinct scenarios parameterized across all fou
 
 1. **Actual pilot cost / rescued shipment (web-chat + voice fallback):**
    `(Σ usage_logs.cost_inr + PILOT_MONTHLY_INFRA_INR + Σ voice_calls.cost_inr) / rescued_count`.
-   LLM token spend comes from `usage_logs` (Gemini 3.5 Flash-Lite masked-context calls, valued at paid-tier reference rates; the live demo's Google AI Studio free-tier token invoice is ₹0); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway/Vercel monthly bill to include it). Actual voice fallback per-call spend is tracked separately in `actual_pilot_voice_cost_inr`, `actual_voice_calls_count`, and `actual_voice_cost_per_call_inr`, and shown in the `/ops` KPI sub-label + per-call Voice tab.
+   LLM token spend comes from `usage_logs` (Gemini 3.5 Flash-Lite masked-context calls, valued at paid-tier reference rates; the live demo's Google AI Studio free-tier token invoice is ₹0); amortized actual hosting/infra is configured via `PILOT_MONTHLY_INFRA_INR` (default `0` — set it to your actual Railway monthly bill to include it). Actual voice fallback per-call spend is tracked separately in `actual_pilot_voice_cost_inr`, `actual_voice_calls_count`, and `actual_voice_cost_per_call_inr`, and shown in the `/ops` KPI sub-label + per-call Voice tab.
 2. **Projected production WhatsApp estimate (clearly labeled hypothetical, never mixed into pilot spend):**
    `(actual_pilot_total_cost + total_contacted × WA_session_fee) / rescued_count`, with configurable India utility/service session range `₹0.35–₹0.88` (`WHATSAPP_SESSION_COST_INR_LOW/HIGH`), compared separately against Ritu's **₹10** ceiling (`RESCUE_COST_CEILING_INR`).
 
@@ -215,7 +217,7 @@ The `/ops` KPI strip renders **Actual Pilot ₹** and **Projected WA ₹** as se
 - **Automated coverage:** `tests/test_voice_fallback.py` (flag gate, reminder/opt-out/takeover/IST-hours rules + override, duplicate trigger idempotency, multilingual scripts, webhook status/summary/USD→INR cost/timeline, confirmed-slot reconciliation with dropped response, STOP permanent opt-out blocking future shipments, cost-metric separation, background batch eligibility).
 - **Live verification (deployed URL, `2026-12-22`):** `/health` → `features.voice_fallback=true`; redeployed `/ops` bundle includes `Trigger Voice Fallback` and the `Voice (n)` tab. With the background loop enabled temporarily, 13 escalated `no_reply` conversations triggered exactly one idempotent mock-provider call each (`action_intent_id` + `idempotency_key=voice-...`, `voice_call_triggered` timeline event; EN/Hinglish/HI/TA scripts rendered with brand + AWB last 4 only). Replaying `POST /api/ops/shipments/DLV2737100027/voice-fallback` returned the same `action_intent_id` (`created=false`, `idempotent=true`). Posting a live `POST /webhooks/voice` callback (`status=answered`, `duration_sec=41`, `cost_inr=2.4`, `outcome=reattempt_confirmed`, `date=2026-12-23`, `slot=morning`) updated `voice_calls` + `voice_call_status_updated` timeline, routed through `pending_writes` with `Idempotency-Key: ndr-...` to TMS (`reattempt` write succeeded), resolved the conversation (`resolved` / `reattempt`, shipment `reattempt_scheduled`), and `/api/ops/metrics` reported `actual_pilot_voice_cost_inr=2.4`, `actual_voice_calls_count=13`, `actual_voice_cost_per_call_inr=0.1846` separately from the hypothetical WhatsApp projection. Paid Twilio keys were unavailable in this environment, so the deployed demo used the deterministic `mock` provider through the same webhook contract that Twilio status callbacks use.
 - **Live verification steps:**
-  1. Set Railway `ENABLE_VOICE_FALLBACK=true` (optionally `VOICE_PROVIDER=mock`) and redeploy backend; set `VOICE_CALLING_HOURS_OVERRIDE=true` only if demoing outside 09:00–20:00 IST. Redeploy the frontend bundle for the `/ops` Voice tab/button.
+  1. Set Railway `ENABLE_VOICE_FALLBACK=true` (optionally `VOICE_PROVIDER=mock`) and redeploy the service; set `VOICE_CALLING_HOURS_OVERRIDE=true` only if demoing outside 09:00–20:00 IST. Rebuild the packaged UI (`npm run build:railway`) when frontend changes are deployed.
   2. Pick an escalated `no_reply` shipment (or create one through chat + scheduler), click **Trigger Voice Fallback** in `/ops`, and confirm one `voice_calls` row with `action_intent_id` + `idempotency_key=voice-...` and a `voice_call_triggered` timeline event; clicking again returns the same call.
   3. `POST /webhooks/voice` with the returned `provider_call_id`/`voice_call_id` and `{"status":"answered","cost_inr":...,"outcome":"reattempt_confirmed","date":"...","slot":"morning","summary":"..."}` (or real Twilio callback) and confirm `/api/ops/shipments/{awb}` shows the status/outcome summary/cost, the timeline updates, a `pending_writes` row is confirmed via reconciliation, and `/api/ops/metrics` reports `actual_pilot_voice_cost_inr` separately.
 
@@ -280,21 +282,26 @@ Switching the deployed backend from `gemini-2.5-flash` to `gemini-3.5-flash-lite
 
 ## Deployment
 
-### Backend + PostgreSQL (Railway)
-- Root directory: `backend/` (uses [backend/Dockerfile](backend/Dockerfile) and [backend/railway.json](backend/railway.json)).
-- Runs `alembic upgrade head` automatically on boot; healthcheck at `/health`.
-- Required environment variables (see [.env.example](.env.example)):
+### Single Railway Service (UI + API + PostgreSQL)
+- **Root directory:** `backend/` (uses [backend/Dockerfile](backend/Dockerfile) and [backend/railway.json](backend/railway.json)); one public Railway domain serves both the React app and FastAPI.
+- **Same-origin SPA serving:** FastAPI serves `/api/*`, `/health`, `/webhooks/*` and `/docs` first, then serves the built bundle from [backend/app/static](backend/app/static) with SPA fallback for `/`, `/ops` and `/chat/:awb` (implemented in [backend/app/frontend.py](backend/app/frontend.py)). Hashed `/assets/*` are immutable; unknown `/api/*` or `/webhooks/*` paths still return JSON `404`.
+- **Frontend build update:** after changing `frontend/src`, rebuild the packaged bundle and commit it with the source:
+  ```bash
+  cd frontend
+  npm ci
+  npm run build:railway   # emits to ../backend/app/static
+  ```
+  CI runs `npm run build` and diffs `frontend/dist` against `backend/app/static`, failing if the bundled UI is stale. `VITE_API_BASE_URL` is empty for same-origin production; local `npm run dev` uses the Vite proxy.
+- **Boot:** runs `alembic upgrade head` automatically, then `uvicorn`; healthcheck at `/health`; single worker assumption for the in-process per-key rate limiter and background loops.
+- **Required environment variables** (see [.env.example](.env.example)):
   - `DATABASE_URL` (Railway Postgres — `postgres://` / `postgresql://` auto-normalized to `postgresql+asyncpg://`)
   - `PHONE_HMAC_PEPPER` (`openssl rand -hex 32`)
   - `DATA_ENCRYPTION_KEY` (valid Fernet key)
   - `GEMINI_API_KEY` (free-tier key from [Google AI Studio](https://aistudio.google.com/apikey); never commit it)
   - `GEMINI_MODEL=gemini-3.5-flash-lite` (default in code; set explicitly on Railway too)
-  - `CORS_ORIGINS` (your Vercel origin, e.g. `https://<app>.vercel.app`)
+  - `CORS_ORIGINS=https://dellivery-ndr-rescue-production.up.railway.app` (same-origin browser calls need no CORS; list additional origins comma-separated if ever needed)
   - `ENABLE_EVAL_HOOKS=true`
-
-### Frontend (Vercel)
-- Root directory: `frontend/` (uses [frontend/vercel.json](frontend/vercel.json) for SPA rewrites on `/ops` and `/chat/:awb`).
-- Set `VITE_API_BASE_URL` to your deployed Railway backend URL.
+- **Legacy separate frontend:** [frontend/vercel.json](frontend/vercel.json) is retained for an optional Vercel deploy; in that setup only, set `VITE_API_BASE_URL` to the Railway origin and add the Vercel origin to `CORS_ORIGINS`.
 
 ---
 

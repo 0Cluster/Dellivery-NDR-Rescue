@@ -25,8 +25,7 @@ flowchart LR
     end
 
     subgraph Edge["Deployment"]
-        FE["Vercel<br/>React + Vite + TS + Tailwind<br/>SPA rewrites"]
-        API["Railway<br/>FastAPI + SQLAlchemy 2.0<br/>Alembic on boot"]
+        API["Railway<br/>FastAPI + SQLAlchemy 2.0<br/>Alembic on boot<br/>same-origin React SPA + API"]
         DB[("PostgreSQL<br/>Railway")]
     end
 
@@ -57,8 +56,8 @@ flowchart LR
 
     TMS[("Dellivery TMS Sandbox")]
 
-    Chat --> FE --> API
-    Ops --> FE
+    Chat --> API
+    Ops --> API
     API --> IngestSvc
     TMS --> Poll --> IngestSvc
     TMS --> Hook --> IngestSvc
@@ -81,7 +80,8 @@ flowchart LR
 
 | Layer | Module(s) | Responsibility |
 |---|---|---|
-| Entry point | `backend/app/main.py` | FastAPI app, `/health`, `/webhooks/tms`, lifespan-owned `TMSClient`, background loops, router wiring |
+| Entry point | `backend/app/main.py` | FastAPI app, `/health`, `/webhooks/tms`, lifespan-owned `TMSClient`, background loops, router wiring, SPA mount |
+| Frontend serving | `backend/app/frontend.py`, `backend/app/static/` | Same-origin static React bundle with SPA fallback for `/`, `/ops`, `/chat/:awb`; reserved API/webhook paths stay `404`; immutable hashed assets |
 | Config | `backend/app/config.py` | Pydantic settings from `.env`/env; `postgres://` → `postgresql+asyncpg://` normalization; feature flags |
 | Database | `backend/app/db.py`, `backend/app/models.py`, `backend/alembic/` | Async engine/session, ORM models, forward migrations `0001`–`0003` |
 | Security | `backend/app/security.py` | Phone normalization, HMAC-SHA256 `phone_hmac`, key fingerprints, Fernet `CryptoBox` |
@@ -353,16 +353,16 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    Browser["Browser (incognito/live demo)"] --> Vercel["Vercel<br/>dellivery-ndr-rescue-orcin.vercel.app<br/>/ops, /chat/:awb"]
-    Vercel -->|VITE_API_BASE_URL| Railway["Railway<br/>dellivery-ndr-rescue-production.up.railway.app"]
+    Browser["Browser (incognito/live demo)"] --> Railway["Railway single service<br/>dellivery-ndr-rescue-production.up.railway.app<br/>/ops, /chat/:awb, /api/*, /health"]
     Railway --> PG[("Railway PostgreSQL")]
     Railway --> TMS["TMS Sandbox<br/>CloudFront"]
     Railway --> Gemini["Google AI Studio<br/>gemini-3.5-flash-lite free tier"]
 ```
 
-- **Frontend:** Vercel static build with SPA rewrites so `/ops` and `/chat/:awb` work on refresh/incognito.
-- **Backend:** Railway container from `backend/Dockerfile`; runs `alembic upgrade head` then `uvicorn`; `/health` healthcheck; single worker assumption for the in-process per-key rate limiter and scheduler loops (`ENABLE_BACKGROUND_LOOPS=true` in production).
-- **Config:** production env on Railway holds `DATABASE_URL`, `PHONE_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `CORS_ORIGINS`, `ENABLE_EVAL_HOOKS=true`, `ENABLE_BACKGROUND_LOOPS=true`, `ENABLE_PINCODE_SERVICEABILITY=true`, `ENABLE_VOICE_FALLBACK=true`, `VOICE_PROVIDER=mock`.
+- **Frontend:** React/Vite static build (`npm run build:railway`) packaged under `backend/app/static`; FastAPI serves `/assets/*` as immutable hashed files and falls back to `index.html` for `/`, `/ops`, and `/chat/:awb`. `VITE_API_BASE_URL` is empty so browser requests stay on the same Railway origin. CI diffs a fresh `frontend/dist` against `backend/app/static` so the committed bundle cannot drift silently.
+- **Backend:** Railway container from `backend/Dockerfile` (root directory `backend/`); runs `alembic upgrade head` then `uvicorn`; `/health` healthcheck; single worker assumption for the in-process per-key rate limiter and scheduler loops (`ENABLE_BACKGROUND_LOOPS=true` in production). API, webhook, docs, and health routes are registered before the SPA catch-all, and unknown `/api/*` or `/webhooks/*` paths still return JSON `404`.
+- **Config:** production env on Railway holds `DATABASE_URL`, `PHONE_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `CORS_ORIGINS=https://dellivery-ndr-rescue-production.up.railway.app`, `ENABLE_EVAL_HOOKS=true`, `ENABLE_BACKGROUND_LOOPS=true`, `ENABLE_PINCODE_SERVICEABILITY=true`, `ENABLE_VOICE_FALLBACK=true`, `VOICE_PROVIDER=mock`.
+- **Legacy split deploy:** `frontend/vercel.json` remains for an optional Vercel static deployment; that mode requires `VITE_API_BASE_URL` pointing at Railway and the Vercel origin added to `CORS_ORIGINS`.
 
 ---
 
@@ -382,4 +382,5 @@ flowchart LR
 | **Mock voice provider, Twilio adapter behind flag** | Deterministic live demo of call trigger/idempotency/webhook/reconciliation/cost without paid telephony or consent | Paid Twilio call is unverified; actual telephony needs consenting number, caller ID, webhook signature checks | Paid Twilio validation with consenting test number |
 | **Usage ledger with paid-tier reference rates** | Conservative upper bound on cost; protects the ₹10 rescue ceiling story; free-tier invoice is explicitly stated as ₹0 | Reported LLM cost is not the literal free-tier bill; infra must be configured manually | Billing-tier flag or actual provider cost import |
 | **No auth/RBAC, expiring chat links, or webhook signatures in demo** | Time-boxed pilot build prioritized Track A/B/C correctness and live evaluator contract | Public demo surfaces can be accessed by anyone who knows the URL; Phase 7 hardening is explicitly deferred | Before any real customer data or outbound telephony |
+| **Single Railway service serves packaged React SPA + API** | One deployable origin, no cross-origin/CORS drift, one URL for `/ops`, `/chat/:awb`, `/api/*`, `/health`; backend root-directory deploy stays unchanged | Built bundle is committed under `backend/app/static` and must be refreshed with `npm run build:railway` (CI enforces parity) | Separate CDN/front-end hosting or root-workspace Docker build |
 | **Public ops console with manual actions gated by DB checks** | Lets evaluators inspect live queue/timeline without login; actions still require confirmation, takeover, opt-out/brand/pincode checks and reconciliation | No per-user audit identity; actor recorded generically (`ops`) | Auth/RBAC in Phase 7 |

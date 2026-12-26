@@ -131,7 +131,7 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │   ├── discovery.md                 # M1 discovery note (<= 2 pages) [DONE]
 │   └── release_report.md            # Phase 6 handoff: regression matrix, evidence, limitations [DONE]
 ├── backend/
-│   ├── Dockerfile                   # Railway container (runs alembic + uvicorn) [A5]
+│   ├── Dockerfile                   # Railway single service (packaged SPA + API; alembic + uvicorn) [A5]
 │   ├── railway.json                 # Railway deploy & /health check config [A5]
 │   ├── pyproject.toml               # Deps & pytest config [A1]
 │   ├── requirements.txt             # Railway runtime deps [A1]
@@ -161,14 +161,16 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │       ├── orchestrator.py          # Shared chat + eval orchestrator & safety pipeline [A2]
 │       ├── scheduler.py             # Single reminder (max 1) + unanswered escalation [A2]
 │       ├── eval_routes.py           # Exact /api/eval/* hooks (ENABLE_EVAL_HOOKS) [A2]
+│       ├── frontend.py              # Same-origin SPA/static serving with history fallback [A5]
+│       ├── static/                  # Built React bundle packaged into the Railway image [A5]
 │       ├── ops_routes.py            # /api/ops/* metrics, queue, detail, takeover, retry [A4]
 │       ├── chat_routes.py           # /api/chat/* customer web chat via shared orchestrator [A4]
 │       └── main.py                  # FastAPI app (/health, /webhooks/tms, /api/*, bg loop) [A1/A2/A4]
 ├── frontend/                        # React/Vite + TypeScript + Tailwind CSS [A4]
-│   ├── package.json                 # Deps & typecheck/build scripts [A4]
+│   ├── package.json                 # Deps, typecheck/build + build:railway scripts [A4]
 │   ├── vite.config.ts               # Dev proxy (/api, /health -> :8000) [A4]
 │   ├── tailwind.config.js           # Custom WA palette + Noto Devanagari/Tamil fonts [A4]
-│   ├── vercel.json                  # SPA rewrite for /ops and /chat/:awb [A4]
+│   ├── vercel.json                  # Optional legacy SPA rewrite for /ops and /chat/:awb [A4]
 │   ├── index.html                   # Google Fonts (Inter, Devanagari, Tamil) [A4]
 │   └── src/
 │       ├── main.tsx                 # BrowserRouter entry [A4]
@@ -196,6 +198,7 @@ Keep this tree updated whenever files are added, moved, or removed so any agent 
 │   ├── test_orchestrator.py         # Full flows, STOP, takeover race, abuse, reminder [A2]
 │   ├── test_eval_hooks.py           # Eval hook contract, scoped key, 404 flag gate [A2]
 │   ├── test_ops_and_chat.py         # Ops metrics/filters/takeover/retry & chat API [A4]
+│   ├── test_frontend_serving.py     # Same-origin SPA routes/assets/API fallback guards [A5]
 │   ├── test_smoke_all_flows.py      # 36-case matrix: 9 gold.action flows x 4 languages [A5]
 │   └── test_eval_gates.py           # Eval modes, gate failures, sanitized reports, 77-case matrix [R6]
 ├── eval/                            # 300-conv harness, 77-case adversarial suite, gates [Track B G1]
@@ -391,7 +394,7 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
   - Human takeover race condition (AI draft suppressed if takeover enabled mid-flight)
   - Exact eval hook request/response contracts
 - [x] Smoke test all 9 `gold.action` flows across all 4 languages (`en`, `hinglish`, `hi`, `ta`). *(36/36 passing in `tests/test_smoke_all_flows.py`; fixed EN/Hinglish/HI/TA `rto` and confirmation regex gaps caught by the matrix.)*
-- [x] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Live: backend `https://dellivery-ndr-rescue-production.up.railway.app`, frontend `https://dellivery-ndr-rescue-orcin.vercel.app/ops` — remember to set `CORS_ORIGINS=https://delivery-ndr-rescue.vercel.app` & `APP_ENV=production` on Railway.)*
+- [x] Deploy backend + PostgreSQL + frontend with `ENABLE_EVAL_HOOKS=true` and proper secrets/CORS. *(Live single Railway origin: `https://dellivery-ndr-rescue-production.up.railway.app/ops`, `/chat/:awb`, `/health`; FastAPI serves the packaged React SPA and API. The original split Vercel deployment remains optional.)*
 - [x] **Live Evaluator Simulation** against your deployed public URL: *(Verified EN `reattempt`, Hinglish bad-pincode recovery → `address_updated`, HI `no_promise`, and TA `opt_out` live on Railway! One sandbox catch found: `POST /v1/sandbox/ndr` reuses one dummy phone across tenants, so the earlier TA `STOP` suppressed subsequent eval runs — clear `customer_opt_outs` test row or decide on tenant-scoped opt-out before grading.)*
   - Create a brand-new TMS sandbox tenant key.
   - Seed fresh NDRs via CLI calling `POST /v1/sandbox/ndr`.
@@ -509,7 +512,7 @@ Execute phases strictly in order. Do not start Track B or Track C until the **Es
 
 1. **Stack:** FastAPI (Python) + React/Vite (TypeScript/Tailwind) + PostgreSQL.
 2. **LLM provider & model:** Gemini 3.5 Flash-Lite (Google AI Studio free-tier key, Google AI API; switched from Gemini 2.5 Flash on 2026-12-23).
-3. **Deployment target:** Railway (backend + PostgreSQL) + Vercel (frontend).
+3. **Deployment target:** Railway single service (FastAPI + packaged React SPA) + PostgreSQL on one domain; optional Vercel static frontend remains supported.
 4. **Voice provider (Track C Bonus 3):** Deferred — focus on Track A, Track B, Bonus 1 & Bonus 2 first.
 
 ---

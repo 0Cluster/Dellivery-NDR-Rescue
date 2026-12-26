@@ -13,6 +13,7 @@ from app.chat_routes import router as chat_router
 from app.config import get_settings
 from app.db import get_db_session, get_sessionmaker, init_db
 from app.eval_routes import router as eval_router
+from app.frontend import mount_frontend
 from app.ingestion import AWBCollisionError, ingest_ndr_event, poll_open_ndrs
 from app.models import utcnow
 from app.ops_routes import router as ops_router
@@ -247,6 +248,10 @@ def create_app() -> FastAPI:
             "ndr_id": result.ndr_id,
             "suppressed_opt_out": result.suppressed_opt_out,
         }
+
+    # Keep this last: API/webhook routes above take priority; everything else
+    # serves the built React SPA (including /ops and /chat/:awb refreshes).
+    mount_frontend(app, settings.frontend_dist_dir)
 
     return app
 

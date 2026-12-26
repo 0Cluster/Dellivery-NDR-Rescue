@@ -11,7 +11,7 @@ Shared context and non-negotiable invariants for any AI agent or contributor wor
 ## 2. Locked Tech Stack
 - **Backend:** Python + FastAPI + SQLAlchemy 2.0 (async) + Alembic + `httpx` + Pydantic v2.
 - **Database:** PostgreSQL in production (Railway); `sqlite+aiosqlite:///:memory:` for fast pytest runs.
-- **Frontend:** React + Vite + TypeScript + Tailwind CSS (Vercel).
+- **Frontend:** React + Vite + TypeScript + Tailwind CSS — built into `backend/app/static` and served same-origin by FastAPI on Railway (optional Vercel static deploy still supported).
 - **LLM:** Hosted `gemini-3.5-flash-lite` (Google AI Studio free-tier key, Google AI API) — structured JSON output on **masked** context only.
 - **Voice (Track C Bonus 3):** Deferred until Track A, Track B, Bonus 1, and Bonus 2 are complete.
 
@@ -30,6 +30,8 @@ Shared context and non-negotiable invariants for any AI agent or contributor wor
 │   ├── alembic/               # DB migrations (0001_initial_schema.py)
 │   └── app/
 │       ├── config.py          # Pydantic settings (.env, railway postgres:// normalization)
+│       ├── frontend.py        # Same-origin SPA serving/fallback + immutable assets
+│       ├── static/            # Built React bundle packaged for single-service deploy
 │       ├── security.py        # normalize_phone, compute_phone_hmac, key_fingerprint, CryptoBox
 │       ├── db.py              # Async SQLAlchemy engine, sessionmaker, Base, init_db
 │       ├── models.py          # Core tables incl. customer_opt_outs & pending_writes
@@ -44,7 +46,7 @@ Shared context and non-negotiable invariants for any AI agent or contributor wor
 │       ├── orchestrator.py    # Shared live chat + eval orchestrator & safety pipeline
 │       ├── scheduler.py       # Single reminder (max 1) + unanswered escalation
 │       ├── eval_routes.py     # Exact /api/eval/* hooks (ENABLE_EVAL_HOOKS)
-│       └── main.py            # FastAPI entrypoint (/health, /webhooks/tms, /api/eval/*)
+│       └── main.py            # FastAPI entrypoint (/health, /webhooks/tms, /api/eval/*, SPA mount)
 ├── frontend/                  # React/Vite app (/ops console, /chat/:awb web chat — Phase A4)
 ├── tests/                     # pytest unit, fault-injection, and integration tests
 ├── eval/                      # 300-conv eval harness & adversarial tests (Track B G1)

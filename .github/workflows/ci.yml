@@ -79,3 +79,6 @@ jobs:
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
+      - name: Verify backend-packaged SPA bundle matches frontend build
+        working-directory: frontend
+        run: diff -ru dist ../backend/app/static

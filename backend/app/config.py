@@ -59,6 +59,9 @@ class Settings(BaseSettings):
 
     # Data & Track C feature flags (off by default)
     data_dir: str = "./1797841775583-dellivery_pack_v1.1"
+    # Optional override for the built frontend directory served by FastAPI.
+    # Empty uses the packaged app/static bundle (single-service Railway deploy).
+    frontend_dist_dir: str = ""
     enable_pincode_serviceability: bool = True
     pincode_cache_ttl_seconds: int = 600
     enable_voice_fallback: bool = False
