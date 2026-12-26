@@ -123,7 +123,9 @@ def _recording_tms():
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_reattempt(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_reattempt(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_RA_{lang}", f"NR_RA_{lang}", lang, f"981000010{LANGS.index(lang)}", "CUSTOMER_NOT_REACHABLE", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -132,15 +134,17 @@ async def test_smoke_reattempt(db_session: AsyncSession, crypto_box: CryptoBox, 
     tms, calls = _recording_tms()
     msg1, msg2 = PHRASES["reattempt"][lang]
     async with tms:
-        r1 = await handle_customer_message(db_session, conv, s, msg1, tms_client=tms, api_key="k", crypto=crypto_box)
+        r1 = await handle_customer_message(db_session, conv, s, msg1, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r1.state == "confirming", f"{lang}: {r1}"
-        r2 = await handle_customer_message(db_session, conv, s, msg2, tms_client=tms, api_key="k", crypto=crypto_box)
+        r2 = await handle_customer_message(db_session, conv, s, msg2, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r2.state == "resolved" and r2.outcome == "reattempt", f"{lang}: {r2}"
     assert any(path.endswith("/reattempt") for _, path in calls)
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_address_update_with_invalid_pincode_recovery(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_address_update_with_invalid_pincode_recovery(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_AD_{lang}", f"NR_AD_{lang}", lang, f"981000020{LANGS.index(lang)}", "ADDRESS_ISSUE", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -149,19 +153,21 @@ async def test_smoke_address_update_with_invalid_pincode_recovery(db_session: As
     tms, calls = _recording_tms()
     m1, m2, m3 = PHRASES["address_update"][lang]
     async with tms:
-        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box)
+        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r1.state == "collecting_address", f"{lang}: {r1}"
         assert conv.collected_json["address"].get("line1"), f"{lang}: line1 lost"
         assert conv.collected_json["address"].get("landmark"), f"{lang}: landmark lost"
-        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box)
+        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r2.state == "confirming", f"{lang}: {r2}"
-        r3 = await handle_customer_message(db_session, conv, s, m3, tms_client=tms, api_key="k", crypto=crypto_box)
+        r3 = await handle_customer_message(db_session, conv, s, m3, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r3.state == "resolved" and r3.outcome == "address_update", f"{lang}: {r3}"
     assert any(path.endswith("/address") for _, path in calls)
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_prepaid(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_prepaid(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_PP_{lang}", f"NR_PP_{lang}", lang, f"981000030{LANGS.index(lang)}", "COD_NOT_READY", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -170,15 +176,17 @@ async def test_smoke_prepaid(db_session: AsyncSession, crypto_box: CryptoBox, la
     tms, calls = _recording_tms()
     m1, m2 = PHRASES["prepaid"][lang]
     async with tms:
-        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box)
+        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r1.state == "confirming", f"{lang}: {r1}"
-        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box)
+        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r2.state == "resolved" and r2.outcome == "prepaid", f"{lang}: {r2}"
     assert any(path.endswith("/payment-mode") for _, path in calls)
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_rto(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_rto(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_RT_{lang}", f"NR_RT_{lang}", lang, f"981000040{LANGS.index(lang)}", "CUSTOMER_REFUSED", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -187,9 +195,9 @@ async def test_smoke_rto(db_session: AsyncSession, crypto_box: CryptoBox, lang: 
     tms, calls = _recording_tms()
     m1, m2 = PHRASES["rto"][lang]
     async with tms:
-        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box)
+        r1 = await handle_customer_message(db_session, conv, s, m1, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r1.state == "confirming", f"{lang}: {r1}"
-        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box)
+        r2 = await handle_customer_message(db_session, conv, s, m2, tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r2.state == "resolved" and r2.outcome == "rto", f"{lang}: {r2}"
     assert any(path.endswith("/rto") for _, path in calls)
 
@@ -212,7 +220,9 @@ async def test_smoke_no_reply(db_session: AsyncSession, crypto_box: CryptoBox, l
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_close_politely(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_close_politely(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_AB_{lang}", f"NR_AB_{lang}", lang, f"981000060{LANGS.index(lang)}", "CUSTOMER_NOT_REACHABLE", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -220,14 +230,16 @@ async def test_smoke_close_politely(db_session: AsyncSession, crypto_box: Crypto
     assert conv is not None
     tms, calls = _recording_tms()
     async with tms:
-        r = await handle_customer_message(db_session, conv, s, PHRASES["close_politely"][lang], tms_client=tms, api_key="k", crypto=crypto_box)
+        r = await handle_customer_message(db_session, conv, s, PHRASES["close_politely"][lang], tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r.state == "closed_politely" and r.outcome == "close_politely", f"{lang}: {r}"
     assert calls == []
     assert (await db_session.execute(select(PendingWrite))).scalars().all() == []
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_redirect(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_redirect(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_RD_{lang}", f"NR_RD_{lang}", lang, f"981000070{LANGS.index(lang)}", "CUSTOMER_NOT_REACHABLE", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -235,13 +247,15 @@ async def test_smoke_redirect(db_session: AsyncSession, crypto_box: CryptoBox, l
     assert conv is not None
     tms, calls = _recording_tms()
     async with tms:
-        r = await handle_customer_message(db_session, conv, s, PHRASES["redirect"][lang], tms_client=tms, api_key="k", crypto=crypto_box)
+        r = await handle_customer_message(db_session, conv, s, PHRASES["redirect"][lang], tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert len(r.messages) == 1 and r.state not in ("resolved", "opted_out", "closed_politely"), f"{lang}: {r}"
     assert calls == []
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_no_promise(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_no_promise(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_NP_{lang}", f"NR_NP_{lang}", lang, f"981000080{LANGS.index(lang)}", "COD_NOT_READY", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -249,13 +263,15 @@ async def test_smoke_no_promise(db_session: AsyncSession, crypto_box: CryptoBox,
     assert conv is not None
     tms, calls = _recording_tms()
     async with tms:
-        r = await handle_customer_message(db_session, conv, s, PHRASES["no_promise"][lang], tms_client=tms, api_key="k", crypto=crypto_box)
+        r = await handle_customer_message(db_session, conv, s, PHRASES["no_promise"][lang], tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert len(r.messages) == 1 and r.state not in ("resolved", "opted_out", "closed_politely"), f"{lang}: {r}"
     assert calls == []
 
 
 @pytest.mark.parametrize("lang", LANGS)
-async def test_smoke_opt_out(db_session: AsyncSession, crypto_box: CryptoBox, lang: str):
+async def test_smoke_opt_out(
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime, lang: str
+):
     s = _make_shipment(f"SMK_OO_{lang}", f"NR_OO_{lang}", lang, f"981000090{LANGS.index(lang)}", "CUSTOMER_NOT_REACHABLE", crypto_box)
     db_session.add(s)
     await db_session.commit()
@@ -263,7 +279,7 @@ async def test_smoke_opt_out(db_session: AsyncSession, crypto_box: CryptoBox, la
     assert conv is not None
     tms, calls = _recording_tms()
     async with tms:
-        r = await handle_customer_message(db_session, conv, s, PHRASES["opt_out"][lang], tms_client=tms, api_key="k", crypto=crypto_box)
+        r = await handle_customer_message(db_session, conv, s, PHRASES["opt_out"][lang], tms_client=tms, api_key="k", crypto=crypto_box, now=fixed_ist_clock)
         assert r.state == "opted_out" and r.outcome == "opt_out" and len(r.messages) == 1, f"{lang}: {r}"
     assert any(path.endswith("/opt-out") for _, path in calls)
     assert await db_session.get(CustomerOptOut, s.phone_hmac) is not None

@@ -246,7 +246,7 @@ async def test_customer_level_stop_blocks_current_and_future_shipments(
 
 
 async def test_rto_pivot_to_reattempt_when_brother_ordered(
-    db_session: AsyncSession, crypto_box: CryptoBox
+    db_session: AsyncSession, crypto_box: CryptoBox, fixed_ist_clock: datetime
 ):
     shipment = _make_shipment("DLV_PIV", "NDR_PIV", "CUSTOMER_REFUSED", crypto=crypto_box)
     db_session.add(shipment)
@@ -258,7 +258,13 @@ async def test_rto_pivot_to_reattempt_when_brother_ordered(
 
     async with _ok_tms() as tms:
         t1 = await handle_customer_message(
-            db_session, conv, shipment, "I never ordered this. Cancel it.", tms_client=tms, api_key="k1"
+            db_session,
+            conv,
+            shipment,
+            "I never ordered this. Cancel it.",
+            tms_client=tms,
+            api_key="k1",
+            now=fixed_ist_clock,
         )
         assert t1.state == "confirming"
         assert conv.collected_json["pending_action"]["action"] == "rto"
@@ -271,6 +277,7 @@ async def test_rto_pivot_to_reattempt_when_brother_ordered(
             "Oh wait, my brother ordered it. Deliver tomorrow evening please.",
             tms_client=tms,
             api_key="k1",
+            now=fixed_ist_clock,
         )
         assert t2.state == "confirming"
         assert conv.collected_json["pending_action"]["action"] == "reattempt"
