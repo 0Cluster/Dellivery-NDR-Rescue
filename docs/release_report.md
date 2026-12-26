@@ -5,6 +5,7 @@
 - **Baseline reviewed:** `237a53501ba3317e330677c8e0283568768a8d8a`
 - **Implemented remediation:** Phases 0–6 on `main`, latest feature commit `5d3b881` plus Phase 6 handoff commit `c5329fe` (CI green on both).
 - **Final real-sandbox remediation (2026-12-24):** commits `a2b77b0` and `3870d67` on public `main`; CI run `51553681447` green; deployed live subset `9/9` actions and `9/9` independent TMS verification (details below).
+- **Single-origin Railway UI+API deployment (2026-12-26):** commits `725d5d8` and `c2c3ad0` on public `main`; CI run `51927998065` green; Railway deployment `8859534679` success; `/`, `/ops`, `/chat/:awb`, hashed assets, `/health`, `/api/ops/*`, `/docs` verified on a single Railway domain; backend suite `153 passed`.
 - **Dataset:** original 300-conversation gold pack under `1797841775583-dellivery_pack_v1.1/` was not modified or committed.
 
 ## Completed phases and files changed
@@ -82,6 +83,13 @@ All IDs were exercised offline in the final suite (`148 passed`), except where n
 - **Production baseline in use:** eval hooks on, pincode serviceability on, voice fallback flag on only with `VOICE_PROVIDER=mock` for the demo, background loops off (`/health` reports `background_loops=false`), Gemini configured, diagnostics scheduler safe.
 - **Prerequisites before real customer data/outbound calls:** Phase 7 controls below (auth/RBAC, expiring customer links, provider callback signature verification, retention policy, paid telephony validation).
 - **Rollback:** disable affected automation/flags first; restore last compatible app build while preserving `customer_opt_outs` and `pending_writes`; prefer forward corrective migrations; reconcile in-flight writes against TMS before reopening traffic; never replay historical outreach or mint replacement keys for uncertainty.
+
+## Single-origin Railway deployment (2026-12-26)
+
+- **Implementation:** `backend/app/frontend.py` mounts the packaged SPA last in `create_app()` so `/api/*`, `/webhooks/*`, `/health`, `/docs` and `/openapi.json` retain priority; `/`, `/ops`, `/chat/:awb` return `backend/app/static/index.html` (`no-cache`), `/assets/*` serve with immutable caching, and unknown reserved-prefix or file paths return JSON `404`. `frontend/package.json` adds `build:railway`; CI diffs a fresh frontend build against the committed static bundle.
+- **Offline checks:** backend pytest `153 passed` (added `tests/test_frontend_serving.py`; relative-date tests now use the fixed IST clock), offline adversarial `77/77`, frontend typecheck/build and bundle parity passed.
+- **Live checks (Railway single domain):** `/`, `/ops`, `/chat/DLV4329101999` → `200 text/html` matching the packaged bundle; JS/CSS assets → `200` with immutable cache; `/api/does-not-exist`, `/webhooks/does-not-exist`, `/assets/does-not-exist.js` → JSON `404`; `/health`, `/openapi.json`, `/docs`, `/api/ops/diagnostics`, `/api/ops/metrics`, `/api/ops/shipments?limit=1` → `200`; `POST /api/eval/conversations` with `{}` → `422` validation.
+- **Limitation:** the TMS sandbox tenant-creation endpoint returned repeated `500` responses during this deployment check, so no additional live eval row was run; the 9-row deployed subset from 2026-12-24 remains the latest live eval evidence and the eval code was unchanged.
 
 ## Authorized demo evidence and explicitly unverified items
 
